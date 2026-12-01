@@ -8,6 +8,7 @@ mod raw;
 mod strings;
 
 use std::io;
+use std::path::Path;
 
 pub(crate) use image::{Bitness, Image, Region};
 pub(crate) use overview::{LayoutRow, Overview, counted_noun};
@@ -19,8 +20,9 @@ pub(super) struct RawCode {
     pub(super) base: u64,
 }
 
-pub(super) fn load(path: &str, raw: Option<RawCode>, describe: bool) -> Result<Program, String> {
-    let file = std::fs::read(path).map_err(|error| format!("{path}: {}", read_failure(&error)))?;
+pub(super) fn load(path: &Path, raw: Option<RawCode>, describe: bool) -> Result<Program, String> {
+    let file = std::fs::read(path)
+        .map_err(|error| format!("{}: {}", path.display(), read_failure(&error)))?;
     let mut program = match raw {
         Some(raw) => raw::read_raw(file, raw.bitness, raw.base, describe)?,
         None if pe::is_pe(&file) => pe::read_pe(file, describe)?,

@@ -11,7 +11,7 @@ use crate::cli::{HELP, Invocation, Options, parse_address, parse_arguments};
 use crate::output::Mode;
 
 fn main() -> ExitCode {
-    let invocation = match parse_arguments(std::env::args().skip(1)) {
+    let invocation = match parse_arguments(std::env::args_os().skip(1)) {
         Ok(invocation) => invocation,
         Err(message) => return fail(&message),
     };
@@ -43,5 +43,6 @@ fn disassemble(options: Options) -> Result<(), String> {
         Some(query) => disassembly.select(query, parse_address(query))?,
         None => Selection::Everything,
     };
-    output::show(&disassembly, selection, &options.view, &options.file)
+    let name = options.file.to_string_lossy();
+    output::show(&disassembly, selection, &options.view, &name)
 }

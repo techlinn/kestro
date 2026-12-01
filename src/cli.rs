@@ -1,3 +1,6 @@
+use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
+
 use crate::analysis::CpuVendor;
 use crate::loader::{Bitness, RawCode};
 use crate::output::{Mode, Syntax, View};
@@ -38,7 +41,7 @@ examples:
 const SHORT_FLAGS: &str = "bdDrw";
 
 pub(crate) struct Options {
-    pub(crate) file: String,
+    pub(crate) file: PathBuf,
     pub(crate) function: Option<String>,
     pub(crate) raw: Option<RawCode>,
     pub(crate) vendor: CpuVendor,
@@ -46,7 +49,7 @@ pub(crate) struct Options {
 }
 
 struct Arguments {
-    file: String,
+    file: PathBuf,
     function: Option<String>,
     show_bytes: bool,
     syntax: Syntax,
@@ -85,10 +88,10 @@ pub(crate) enum Invocation {
 }
 
 pub(crate) fn parse_arguments(
-    arguments: impl Iterator<Item = String>,
+    arguments: impl Iterator<Item = OsString>,
 ) -> Result<Invocation, String> {
     let mut options = Arguments {
-        file: String::new(),
+        file: PathBuf::new(),
         function: None,
         show_bytes: false,
         syntax: Syntax::Intel,
@@ -109,13 +112,14 @@ pub(crate) fn parse_arguments(
         if argument == "-V" || argument == "--version" {
             return Ok(Invocation::Version);
         }
-        if !argument.starts_with('-') || argument == "-" {
+        if !is_flag(&argument) {
             positional.push(argument);
             continue;
         }
-        match short_cluster(&argument) {
+        let flag = text(argument, "option")?;
+        match short_cluster(&flag) {
             Some(flags) => apply_flags(&mut options, &flags, &mut arguments)?,
-            None => apply_flag(&mut options, &argument, &mut arguments)?,
+            None => apply_flag(&mut options, &flag, &mut arguments)?,
         }
     }
     if options.base.is_some() && options.raw.is_none() {
@@ -123,8 +127,15 @@ pub(crate) fn parse_arguments(
     }
 
     let mut positional = positional.into_iter();
-    options.file = positional.next().ok_or("no input file (try --help)")?;
-    options.function = options.function.or(positional.next());
+    options.file = positional
+        .next()
+        .ok_or("no input file (try --help)")?
+        .into();
+    let named = positional
+        .next()
+        .map(|name| text(name, "function name"))
+        .transpose()?;
+    options.function = options.function.or(named);
     if positional.next().is_some() {
         return Err("too many arguments (try --help)".to_string());
     }
@@ -134,20 +145,31 @@ pub(crate) fn parse_arguments(
     Ok(Invocation::Disassemble(options.into_options()))
 }
 
+fn is_flag(argument: &OsStr) -> bool {
+    argument.as_encoded_bytes().starts_with(b"-") && argument != "-"
+}
+
+fn text(argument: OsString, role: &str) -> Result<String, String> {
+    argument
+        .into_string()
+        .map_err(|argument| format!("{role} is not valid UTF-8: {}", argument.display()))
+}
+
 fn apply_flag(
     options: &mut Arguments,
     flag: &str,
-    rest: &mut impl Iterator<Item = String>,
+    rest: &mut impl Iterator<Item = OsString>,
 ) -> Result<(), String> {
     let (name, inline) = match flag.split_once('=') {
         Some((name, value)) => (name, Some(value.to_string())),
         None => (flag, None),
     };
-    let mut value = || {
-        inline
-            .clone()
-            .or_else(|| rest.next())
-            .ok_or(format!("{name} needs a value"))
+    let mut value = || match inline.clone() {
+        Some(value) => Ok(value),
+        None => text(
+            rest.next().ok_or(format!("{name} needs a value"))?,
+            &format!("value of {name}"),
+        ),
     };
 
     match name {
@@ -183,7 +205,7 @@ fn short_cluster(argument: &str) -> Option<Vec<String>> {
 fn apply_flags(
     options: &mut Arguments,
     flags: &[String],
-    rest: &mut impl Iterator<Item = String>,
+    rest: &mut impl Iterator<Item = OsString>,
 ) -> Result<(), String> {
     for flag in flags {
         apply_flag(options, flag, rest)?;
