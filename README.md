@@ -131,7 +131,7 @@ Stripped binaries scored against compiler ground truth, padding left out for eve
 | x86-sok, 82 ELF | 0.986 | 0.874 | 0.715 (14 files) | 0.997 |
 | Assemblage x64, 80 PE with PDB | 0.904 | 0.754 | 0.408 | 0.599 |
 | Assemblage x86, 80 PE with PDB | 0.908 | 0.656 | 0.652 | 0.783 |
-| Windows 11 x64 system files, 8 | 0.967 | 0.996 | 0.581 | 0.999 |
+| Windows 11 x64 system files, 8 | 0.968 | 0.996 | 0.581 | 0.999 |
 | Windows 11 x86 system files, 4 | 0.851 | 0.888 | 0.730 | 0.965 |
 
 ### Fuzzing
