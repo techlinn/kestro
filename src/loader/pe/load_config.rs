@@ -14,10 +14,11 @@ const FIELDS_32: TableFields = TableFields {
     guard_flags: 88,
 };
 const FIELDS_64: TableFields = TableFields {
-    safe_seh_table: 0,
-    guard_cf_table: 144,
-    guard_flags: 160,
+    safe_seh_table: 96,
+    guard_cf_table: 128,
+    guard_flags: 144,
 };
+const GUARD_TABLE_PRESENT: u64 = 0x400;
 const GUARD_STRIDE_SHIFT: u64 = 28; // extra bytes per entry live in the top nibble
 
 pub(super) fn read_load_config_roots(program: &mut Program, headers: &PeHeaders) {
@@ -48,6 +49,9 @@ pub(super) fn read_load_config_roots(program: &mut Program, headers: &PeHeaders)
         .image
         .load(config + fields.guard_flags, 4)
         .unwrap_or(0);
+    if flags & GUARD_TABLE_PRESENT == 0 {
+        return;
+    }
     let stride = 4 + (flags >> GUARD_STRIDE_SHIFT);
     read_rva_table(
         program,
