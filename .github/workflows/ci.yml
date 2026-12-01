@@ -1,0 +1,66 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: version
+        run: echo "version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)" >> "$GITHUB_OUTPUT"
+      - run: rustup toolchain install
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets --target x86_64-unknown-linux-musl --target x86_64-pc-windows-gnu -- -D warnings
+      - run: cargo build --locked --release --target x86_64-unknown-linux-musl --target x86_64-pc-windows-gnu
+      - run: target/x86_64-unknown-linux-musl/release/kestro --info /bin/ls
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          linux=kestro-$VERSION-linux-x86_64
+          windows=kestro-$VERSION-windows-x86_64
+          mkdir -p "dist/$linux" "dist/$windows"
+          cp target/x86_64-unknown-linux-musl/release/kestro LICENSE "dist/$linux/"
+          cp target/x86_64-pc-windows-gnu/release/kestro.exe LICENSE "dist/$windows/"
+          cd dist
+          zip -qr -X "$linux.zip" "$linux"
+          zip -qr -X "$windows.zip" "$windows"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zips
+          path: dist/*.zip
+
+  release:
+    if: github.event_name == 'push'
+    needs: check
+    runs-on: ubuntu-latest
+    concurrency: release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.check.outputs.version }}
+    steps:
+      - id: new
+        run: gh release view "$TAG" > /dev/null 2>&1 || echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - if: steps.new.outputs.tag
+        uses: actions/download-artifact@v8
+        with:
+          name: zips
+      - if: steps.new.outputs.tag
+        run: |
+          { echo '```'; sha256sum ./*.zip; echo '```'; } > notes.md
+          gh release create "$TAG" ./*.zip --target "$GITHUB_SHA" --title "kestro $TAG" --notes-file notes.md --latest

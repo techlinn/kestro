@@ -1,0 +1,126 @@
+use crate::analysis::Disassembly;
+use crate::analysis::code_map::{Evidence, Flag, Place};
+use crate::analysis::flow::Note;
+use crate::analysis::names::{Label, NameSource};
+use crate::loader::RootKind;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Kind {
+    Entry,
+    TlsCallback,
+    InitRoutine,
+    ExceptionHandler,
+    Export,
+    ImportThunk,
+    Function,
+}
+
+pub(crate) struct Function<'p> {
+    pub(crate) address: u64,
+    pub(crate) size: Option<u64>,
+    pub(crate) bytes: u64,
+    pub(crate) part_of: Option<u64>,
+    pub(crate) kind: Kind,
+    pub(crate) source: NameSource,
+    pub(crate) section: &'p str,
+    pub(crate) evidence: Evidence,
+    pub(crate) name: Label<'p>,
+}
+
+impl<'p> Disassembly<'p> {
+    pub(crate) fn functions(&self) -> Vec<Function<'p>> {
+        let image = &self.program.image;
+        let entries: Vec<u64> = self.flow.calls().entries().collect();
+        let extents = self.flow.map().owned_code(image, &entries);
+        let roots = self.root_kinds();
+
+        let mut functions = Vec::new();
+        for (id, &entry) in entries.iter().enumerate() {
+            let Some((evidence, owner)) = self.walked_entry(entry) else {
+                continue;
+            };
+            let code = extents[id];
+            let own = u32::try_from(id).is_ok_and(|id| id == owner);
+            let extent = (own && code.end > entry).then(|| code.end - entry);
+            let thunk = self.names.thunk_end(entry).map(|end| end - entry);
+            let part_of = if own {
+                None
+            } else {
+                entries.get(owner as usize).copied()
+            };
+            functions.push(Function {
+                address: entry,
+                size: extent.or(thunk),
+                bytes: code.bytes,
+                part_of,
+                kind: self.kind(entry, &roots),
+                source: self.names.source(entry),
+                section: self
+                    .program
+                    .image
+                    .region_at(entry)
+                    .map_or("", |region| region.name.as_str()),
+                evidence,
+                name: self.names.function(entry),
+            });
+        }
+        functions.sort_by_key(|function| function.address);
+        functions
+    }
+
+    fn root_kinds(&self) -> Vec<(u64, Kind)> {
+        let mut roots: Vec<(u64, Kind)> = self
+            .program
+            .roots
+            .iter()
+            .filter_map(|root| Some((root.address, root_kind(root.kind)?)))
+            .collect();
+        let handlers = self.flow.notes().values().filter_map(|note| match note {
+            Note::SehHandler(handler) => Some((*handler, Kind::ExceptionHandler)),
+            _ => None,
+        });
+        roots.extend(handlers);
+        roots.sort_unstable();
+        roots
+    }
+
+    fn walked_entry(&self, entry: u64) -> Option<(Evidence, u32)> {
+        let map = self.flow.map();
+        let place = Place::at(&self.program.image, entry)?;
+        let evidence = map.start_evidence(place);
+        let walked = evidence != Evidence::None && map.marks(place).has(Flag::FunctionEntry);
+        walked.then(|| (evidence, map.owner(place)))
+    }
+
+    fn kind(&self, entry: u64, roots: &[(u64, Kind)]) -> Kind {
+        let first = roots.partition_point(|root| root.0 < entry);
+        let from_roots = roots[first..]
+            .iter()
+            .take_while(|root| root.0 == entry)
+            .map(|root| root.1)
+            .min();
+        let thunk = self
+            .names
+            .is_import_thunk(entry)
+            .then_some(Kind::ImportThunk);
+        from_roots
+            .into_iter()
+            .chain(thunk)
+            .min()
+            .unwrap_or(Kind::Function)
+    }
+}
+
+fn root_kind(kind: RootKind) -> Option<Kind> {
+    match kind {
+        RootKind::Entry => Some(Kind::Entry),
+        RootKind::Export => Some(Kind::Export),
+        RootKind::TlsCallback => Some(Kind::TlsCallback),
+        RootKind::InitRoutine => Some(Kind::InitRoutine),
+        RootKind::ExceptionHandler | RootKind::SafeSehHandler => Some(Kind::ExceptionHandler),
+        RootKind::Symbol
+        | RootKind::UnwindStart
+        | RootKind::ScopeTarget
+        | RootKind::GuardCfTarget => None,
+    }
+}
