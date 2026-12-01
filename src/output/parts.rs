@@ -7,12 +7,13 @@ use crate::analysis::{Disassembly, Part, Selection};
 
 const MOST_WORKERS: usize = 8;
 
-pub(super) type FormatPart<'f> = dyn Fn(Part, bool, &mut String) + Sync + 'f;
+pub(super) type FormatPart<'f> = dyn Fn(Part, &mut String) + Sync + 'f;
 
 pub(super) fn write_parts(
     disassembly: &Disassembly<'_>,
     selection: Selection,
     out: &mut dyn Write,
+    separator: &str,
     format_part: &FormatPart<'_>,
 ) -> io::Result<()> {
     let parts = disassembly.parts(selection);
@@ -20,12 +21,17 @@ pub(super) fn write_parts(
         .map_or(1, NonZero::get)
         .min(MOST_WORKERS);
     let mut buffers: Vec<String> = (0..workers).map(|_| String::new()).collect();
+    let mut started = false;
 
-    for (batch_index, batch) in parts.chunks(workers).enumerate() {
-        let first_index = batch_index * workers;
-        buffers = format_batch(batch, first_index, format_part, buffers);
+    for batch in parts.chunks(workers) {
+        buffers = format_batch(batch, format_part, buffers);
         for text in &buffers[..batch.len()] {
-            out.write_all(text.as_bytes())?;
+            let shown = text
+                .strip_prefix(separator)
+                .filter(|_| !started)
+                .unwrap_or(text);
+            started |= !text.is_empty();
+            out.write_all(shown.as_bytes())?;
         }
     }
     Ok(())
@@ -33,23 +39,15 @@ pub(super) fn write_parts(
 
 struct Job {
     part: Part,
-    first: bool,
     text: String,
 }
 
-fn format_batch(
-    batch: &[Part],
-    first_index: usize,
-    format_part: &FormatPart<'_>,
-    buffers: Vec<String>,
-) -> Vec<String> {
+fn format_batch(batch: &[Part], format_part: &FormatPart<'_>, buffers: Vec<String>) -> Vec<String> {
     let mut buffers = buffers.into_iter();
     let jobs: Vec<Job> = batch
         .iter()
-        .enumerate()
-        .map(|(slot, &part)| Job {
+        .map(|&part| Job {
             part,
-            first: first_index + slot == 0,
             text: buffers.next().unwrap_or_default(),
         })
         .collect();
@@ -86,12 +84,8 @@ fn run_in_parallel<'scope, 'env>(
 }
 
 fn run_job(job: Job, format_part: &FormatPart<'_>) -> String {
-    let Job {
-        part,
-        first,
-        mut text,
-    } = job;
+    let Job { part, mut text } = job;
     text.clear();
-    format_part(part, first, &mut text);
+    format_part(part, &mut text);
     text
 }

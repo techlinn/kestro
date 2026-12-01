@@ -53,15 +53,12 @@ pub(super) fn write_text(
         .len()
         .max(8);
 
-    write_parts(disassembly, selection, out, &|part, first, text| {
+    write_parts(disassembly, selection, out, "\n", &|part, text| {
         let mut formatter = instruction_formatter(style.syntax);
-        let mut first = first;
         disassembly.each_line_in(part, selection, &mut |line| {
-            let heading = matches!(line.kind, LineKind::Section | LineKind::Function);
-            if heading && !first {
+            if matches!(line.kind, LineKind::Section | LineKind::Function) {
                 text.push('\n');
             }
-            first = false;
 
             let mut writer = LineWriter {
                 disassembly,

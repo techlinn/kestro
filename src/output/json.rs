@@ -36,13 +36,11 @@ pub(super) fn write_json(
     );
     out.write_all(text.as_bytes())?;
 
-    write_parts(disassembly, selection, out, &|part, first, text| {
+    write_parts(disassembly, selection, out, ",", &|part, text| {
         let mut formatter = instruction_formatter(syntax);
         formatter.options_mut().set_first_operand_char_index(0);
-        let mut first = first;
         disassembly.each_line_in(part, selection, &mut |line| {
-            text.push_str(if first { "\n" } else { ",\n" });
-            first = false;
+            text.push_str(",\n");
             push_line(text, disassembly, line, formatter.as_mut());
         });
     })?;
