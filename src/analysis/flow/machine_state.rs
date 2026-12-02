@@ -210,6 +210,29 @@ impl MachineState {
         }
     }
 
+    pub(super) fn store_stack_bytes(&mut self, offset: i64, len: usize, value: Value) {
+        let word = self.word();
+        let within = offset.rem_euclid(word);
+        let len = i64::try_from(len).unwrap_or(i64::MAX);
+        let slot = self.slot_index(Value::StackAddress(offset - within));
+        let fits = len > 0 && within.saturating_add(len) <= word;
+        match slot.filter(|_| fits) {
+            Some(slot) => self.slots[slot] = merged(self.slots[slot], value, within, len, word),
+            None if len == 0 => self.clobber_stack(offset, i64::MAX),
+            None => self.clobber_stack(offset, offset.saturating_add(len)),
+        }
+    }
+
+    pub(super) fn clobber_stack(&mut self, from: i64, to: i64) {
+        let word = self.word();
+        for (slot, value) in self.slots.iter_mut().enumerate() {
+            let start = slot_start(slot, word);
+            if from < start.saturating_add(word) && start < to {
+                *value = Value::Unknown;
+            }
+        }
+    }
+
     pub(super) fn forget_stack(&mut self) {
         self.depth = None;
         self.slots = [Value::Unknown; SLOT_COUNT];
@@ -350,6 +373,25 @@ pub(super) fn register_index(register: Register) -> Option<usize> {
     RegisterPart::of(register)
         .filter(|part| part.shift == 0)
         .map(|part| part.index)
+}
+
+fn slot_start(slot: usize, word: i64) -> i64 {
+    let slot = i64::try_from(slot).unwrap_or(i64::MAX);
+    let entry = i64::try_from(ENTRY_SLOT).unwrap_or(0);
+    slot.saturating_sub(entry).saturating_mul(word)
+}
+
+fn merged(old: Value, value: Value, within: i64, len: i64, word: i64) -> Value {
+    if within == 0 && len == word {
+        return value;
+    }
+    let (Value::Const(old), Value::Const(bits)) = (old, value) else {
+        return Value::Unknown;
+    };
+    let shift = u32::try_from(within * 8).unwrap_or(u32::MAX);
+    let width = u32::try_from(len * 8).unwrap_or(u32::MAX);
+    let mask = low_mask(width).checked_shl(shift).unwrap_or(0);
+    Value::Const((old & !mask) | (bits.checked_shl(shift).unwrap_or(0) & mask))
 }
 
 fn byte_mask(bytes: usize) -> u64 {

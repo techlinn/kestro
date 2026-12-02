@@ -140,12 +140,12 @@ fn write_register(state: &mut MachineState, register: Register, value: Value) {
 }
 
 fn store(state: &mut MachineState, instruction: &Instruction, value: Value) -> Option<CellStore> {
-    let whole_word = instruction.memory_size().size() == state.mode.pointer_bytes();
-    let value = if whole_word { value } else { Value::Unknown };
+    let len = instruction.memory_size().size();
     match memory_address(state, instruction) {
-        address @ Value::StackAddress(_) => {
+        address @ Value::StackAddress(offset) => {
             let replaced = state.load_stack(address);
-            state.store_stack(address, value);
+            state.store_stack_bytes(offset, len, value);
+            let value = state.load_stack(address);
             let overwritten =
                 state.began_at_function_entry && matches!(replaced, Value::ReturnAddress(_));
             let replaces_return_address = overwritten && matches!(value, Value::Const(_));
@@ -155,11 +155,57 @@ fn store(state: &mut MachineState, instruction: &Instruction, value: Value) -> O
             })
         }
         Value::Const(_) => Some(CellStore {
-            value,
+            value: if len == state.mode.pointer_bytes() {
+                value
+            } else {
+                Value::Unknown
+            },
             replaces_return_address: false,
         }),
+        _ if stack_relative(state, instruction) => {
+            state.clobber_stack(i64::MIN, i64::MAX);
+            None
+        }
         _ => None,
     }
+}
+
+fn stack_relative(state: &MachineState, instruction: &Instruction) -> bool {
+    [instruction.memory_base(), instruction.memory_index()]
+        .into_iter()
+        .filter(|&register| register != Register::None)
+        .any(|register| {
+            register.full_register() == Register::RSP
+                || matches!(register_value(state, register), Value::StackAddress(_))
+        })
+}
+
+fn clobber_string_destination(state: &mut MachineState, instruction: &Instruction) {
+    let (pointer, counter) = match instruction.op0_kind() {
+        OpKind::MemoryESRDI => (Register::RDI, Register::RCX),
+        OpKind::MemoryESEDI => (Register::EDI, Register::ECX),
+        OpKind::MemoryESDI => (Register::DI, Register::CX),
+        _ => return,
+    };
+    let Value::StackAddress(offset) = register_value(state, pointer) else {
+        return;
+    };
+    let repeated = instruction.has_rep_prefix() || instruction.has_repne_prefix();
+    let count = if repeated {
+        state.register(counter)
+    } else {
+        Value::Const(1)
+    };
+    let Value::Const(count) = count else {
+        state.clobber_stack(i64::MIN, i64::MAX);
+        return;
+    };
+    let element = i64::try_from(instruction.memory_size().size()).unwrap_or(i64::MAX);
+    let bytes = i64::try_from(count)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(element);
+    let lowest = offset.saturating_sub(bytes).saturating_add(element);
+    state.clobber_stack(lowest, offset.saturating_add(bytes));
 }
 
 pub(super) fn add(left: Value, right: Value, width: u32) -> Value {
@@ -593,6 +639,7 @@ fn track_unmodelled(
     if instruction.rflags_modified() != 0 {
         state.forget_flags();
     }
+    clobber_string_destination(state, instruction);
     let stack_step = i64::from(instruction.stack_pointer_increment());
     let used = info.info_options(instruction, InstructionInfoOptions::NO_MEMORY_USAGE);
 
