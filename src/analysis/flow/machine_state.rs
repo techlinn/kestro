@@ -127,33 +127,33 @@ impl MachineState {
     }
 
     pub(super) fn register(&self, register: Register) -> Value {
-        let Some(index) = register_index(register) else {
+        let Some(part) = RegisterPart::of(register) else {
             return Value::Unknown;
         };
-        let full = self.registers[index];
-        match (full, register.size()) {
+        let full = self.registers[part.index];
+        match (full, part.bytes) {
             (_, 8) => full,
-            (Value::Const(bits), size) => Value::Const(bits & byte_mask(size)),
+            (Value::Const(bits), bytes) => Value::Const((bits >> part.shift) & byte_mask(bytes)),
             (_, 4) if self.mode == Bitness::Bits32 => full,
             _ => Value::Unknown,
         }
     }
 
     pub(super) fn set_register(&mut self, register: Register, value: Value) {
-        let Some(index) = register_index(register) else {
+        let Some(part) = RegisterPart::of(register) else {
             return;
         };
-        let stored = match (register.size(), value, self.registers[index]) {
+        let stored = match (part.bytes, value, self.registers[part.index]) {
             (8, _, _) => value,
             (4, Value::Const(bits), _) => Value::Const(bits & 0xFFFF_FFFF),
             (4, _, _) if self.mode == Bitness::Bits32 => value,
-            (size @ (1 | 2), Value::Const(bits), Value::Const(old)) => {
-                let mask = byte_mask(size);
-                Value::Const((old & !mask) | (bits & mask))
+            (bytes @ (1 | 2), Value::Const(bits), Value::Const(old)) => {
+                let mask = byte_mask(bytes) << part.shift;
+                Value::Const((old & !mask) | ((bits << part.shift) & mask))
             }
             _ => Value::Unknown,
         };
-        self.set_full_register(index, stored);
+        self.set_full_register(part.index, stored);
     }
 
     pub(super) fn stack_pointer(&self) -> Value {
@@ -323,15 +323,33 @@ impl MachineState {
     }
 }
 
-pub(super) fn register_index(register: Register) -> Option<usize> {
-    let high_byte = matches!(
-        register,
-        Register::AH | Register::CH | Register::DH | Register::BH
-    );
-    if !register.is_gpr() || high_byte {
-        return None;
+struct RegisterPart {
+    index: usize,
+    shift: u32,
+    bytes: usize,
+}
+
+impl RegisterPart {
+    fn of(register: Register) -> Option<Self> {
+        if !register.is_gpr() {
+            return None;
+        }
+        let high_byte = matches!(
+            register,
+            Register::AH | Register::CH | Register::DH | Register::BH
+        );
+        Some(RegisterPart {
+            index: register.full_register().number(),
+            shift: if high_byte { 8 } else { 0 },
+            bytes: register.size(),
+        })
     }
-    Some(register.full_register().number())
+}
+
+pub(super) fn register_index(register: Register) -> Option<usize> {
+    RegisterPart::of(register)
+        .filter(|part| part.shift == 0)
+        .map(|part| part.index)
 }
 
 fn byte_mask(bytes: usize) -> u64 {
