@@ -1,5 +1,6 @@
 mod call_returns;
 mod jump_table;
+mod kernel_entry;
 mod machine_state;
 mod noreturn_imports;
 mod seh_frame;
@@ -15,6 +16,7 @@ use crate::analysis::code_map::{CodeMap, Evidence, Flag, NO_OWNER, Place};
 use crate::analysis::decoder::{CpuVendor, InstructionDecoding};
 use crate::analysis::flow::call_returns::{CallReturns, Resume};
 use crate::analysis::flow::jump_table::{Dispatch, enumerate_cases};
+use crate::analysis::flow::kernel_entry::kernel_writes;
 use crate::analysis::flow::machine_state::{MachineState, Value};
 use crate::analysis::flow::noreturn_imports::never_returns;
 use crate::analysis::flow::seh_frame::installed_handler;
@@ -849,7 +851,15 @@ impl<'a> Flow<'a> {
         if exits {
             return Step::Stop;
         }
+        self.resume_after_kernel(instruction, run)
+    }
+
+    fn resume_after_kernel(&mut self, instruction: &Instruction, run: &mut Run) -> Step {
         self.apply(instruction, run);
+        for &register in kernel_writes(self.program.format, instruction) {
+            run.state.set_register(register, Value::Unknown);
+        }
+        run.state.forget_flags();
         self.fall_through(instruction, run)
     }
 
@@ -869,8 +879,7 @@ impl<'a> Flow<'a> {
         {
             return Step::Stop;
         }
-        self.apply(instruction, run);
-        self.fall_through(instruction, run)
+        self.resume_after_kernel(instruction, run)
     }
 
     fn transaction(&mut self, instruction: &Instruction, run: &mut Run) -> Step {
