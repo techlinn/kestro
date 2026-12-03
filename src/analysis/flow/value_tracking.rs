@@ -626,7 +626,10 @@ fn track_conditional(
     }
     match holds {
         Some(true) => track_mov(state, memory, instruction),
-        Some(false) => None,
+        Some(false) => {
+            let unchanged = operand_value(state, memory, instruction, 0);
+            write_operand(state, instruction, unchanged)
+        }
         None => write_operand(state, instruction, Value::Unknown),
     }
 }
