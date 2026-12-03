@@ -457,14 +457,17 @@ pub(super) fn compared_cell(instruction: &Instruction) -> Cell {
 }
 
 fn binary_result(mnemonic: Mnemonic, left: Value, right: Value, width: u32) -> Value {
+    let mask = low_mask(width);
     match (mnemonic, left, right) {
         (Mnemonic::Add, _, _) => add(left, right, width),
         (Mnemonic::Sub | Mnemonic::Cmp, _, _) => subtract(left, right, width),
-        (Mnemonic::And | Mnemonic::Test, Value::Const(a), Value::Const(b)) => Value::Const(a & b),
+        (Mnemonic::And | Mnemonic::Test, Value::Const(a), Value::Const(b)) => {
+            Value::Const(a & b & mask)
+        }
         (Mnemonic::And | Mnemonic::Test, Value::Const(0), _)
         | (Mnemonic::And | Mnemonic::Test, _, Value::Const(0)) => Value::Const(0),
-        (Mnemonic::Or, Value::Const(a), Value::Const(b)) => Value::Const(a | b),
-        (Mnemonic::Xor, Value::Const(a), Value::Const(b)) => Value::Const(a ^ b),
+        (Mnemonic::Or, Value::Const(a), Value::Const(b)) => Value::Const((a | b) & mask),
+        (Mnemonic::Xor, Value::Const(a), Value::Const(b)) => Value::Const((a ^ b) & mask),
         _ => Value::Unknown,
     }
 }
