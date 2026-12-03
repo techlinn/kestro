@@ -274,13 +274,21 @@ impl MachineState {
     }
 
     pub(super) fn set_carry(&mut self, carry: Option<bool>) {
+        self.set_flag(CARRY, carry);
+    }
+
+    pub(super) fn set_overflow(&mut self, overflow: Option<bool>) {
+        self.set_flag(OVERFLOW, overflow);
+    }
+
+    fn set_flag(&mut self, bit: u8, value: Option<bool>) {
         self.refuted = None;
         self.compared = None;
-        self.flags_known &= !CARRY;
-        self.flags_set &= !CARRY;
-        if let Some(carry) = carry {
-            self.flags_known |= CARRY;
-            self.flags_set |= if carry { CARRY } else { 0 };
+        self.flags_known &= !bit;
+        self.flags_set &= !bit;
+        if let Some(value) = value {
+            self.flags_known |= bit;
+            self.flags_set |= if value { bit } else { 0 };
         }
     }
 

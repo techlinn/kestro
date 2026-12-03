@@ -546,18 +546,63 @@ fn track_shift(
     memory: &Memory<'_>,
     instruction: &Instruction,
 ) -> Option<CellStore> {
+    let mnemonic = instruction.mnemonic();
     let width = operand_bits(instruction, 0);
     let value = operand_value(state, memory, instruction, 0);
-    let count = operand_value(state, memory, instruction, 1);
+    let count = match operand_value(state, memory, instruction, 1) {
+        Value::Const(count) => Some(count & if width == 64 { 63 } else { 31 }),
+        _ => None,
+    };
     let result = match (value, count) {
-        (Value::Const(bits), Value::Const(count)) => {
-            Value::Const(shifted(instruction.mnemonic(), bits, count, width))
-        }
+        (Value::Const(bits), Some(count)) => Value::Const(shifted(mnemonic, bits, count, width)),
         _ => Value::Unknown,
     };
 
-    state.forget_flags();
+    match (value, count) {
+        (_, Some(0)) => {}
+        (Value::Const(bits), Some(count)) => set_shift_flags(state, mnemonic, bits, count, width),
+        _ => state.forget_flags(),
+    }
     write_operand(state, instruction, result)
+}
+
+fn set_shift_flags(
+    state: &mut MachineState,
+    mnemonic: Mnemonic,
+    bits: u64,
+    count: u64,
+    width: u32,
+) {
+    let result = shifted(mnemonic, bits, count, width);
+    let top = width - 1;
+    let within = u32::try_from(count)
+        .ok()
+        .filter(|count| (1..width).contains(count));
+    let carry = match (mnemonic, within) {
+        (Mnemonic::Rol, _) => Some(bit(result, 0)),
+        (Mnemonic::Ror, _) => Some(bit(result, top)),
+        (Mnemonic::Shl, Some(count)) => Some(bit(bits, width - count)),
+        (Mnemonic::Shr | Mnemonic::Sar, Some(count)) => Some(bit(bits, count - 1)),
+        _ => None,
+    };
+    let overflow = match mnemonic {
+        _ if count != 1 => None,
+        Mnemonic::Shl | Mnemonic::Rol => carry.map(|carry| bit(result, top) != carry),
+        Mnemonic::Shr => Some(bit(bits, top)),
+        Mnemonic::Sar => Some(false),
+        Mnemonic::Ror => Some(bit(result, top) != bit(result, top - 1)),
+        _ => None,
+    };
+
+    if !matches!(mnemonic, Mnemonic::Rol | Mnemonic::Ror) {
+        state.set_flags(result_flags(result, width, false, false));
+    }
+    state.set_carry(carry);
+    state.set_overflow(overflow);
+}
+
+fn bit(value: u64, index: u32) -> bool {
+    value >> index & 1 == 1
 }
 
 fn shifted(mnemonic: Mnemonic, bits: u64, count: u64, width: u32) -> u64 {
