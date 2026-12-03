@@ -16,12 +16,12 @@ use crate::analysis::code_map::{CodeMap, Evidence, Flag, NO_OWNER, Place};
 use crate::analysis::decoder::{CpuVendor, InstructionDecoding};
 use crate::analysis::flow::call_returns::{CallReturns, Resume};
 use crate::analysis::flow::jump_table::{Dispatch, enumerate_cases};
-use crate::analysis::flow::kernel_entry::kernel_writes;
+use crate::analysis::flow::kernel_entry::{kernel_writes, sysexit_return_slots};
 use crate::analysis::flow::machine_state::{MachineState, Value};
 use crate::analysis::flow::noreturn_imports::never_returns;
 use crate::analysis::flow::seh_frame::installed_handler;
 use crate::analysis::flow::value_tracking::{
-    CellStore, Memory, memory_address, operand_value, track,
+    CellStore, Memory, add, memory_address, operand_value, track,
 };
 use crate::loader::{Bitness, Image};
 use crate::loader::{FileFormat, Program};
@@ -851,7 +851,52 @@ impl<'a> Flow<'a> {
         if exits {
             return Step::Stop;
         }
+        if instruction.mnemonic() == Mnemonic::Sysenter {
+            return self.return_through_sysexit(instruction, run);
+        }
         self.resume_after_kernel(instruction, run)
+    }
+
+    fn return_through_sysexit(&mut self, instruction: &Instruction, run: &mut Run) -> Step {
+        let words: Vec<Value> = sysexit_return_slots(self.program.format)
+            .iter()
+            .map(|&(base, offset)| {
+                let slot = add(run.state.register(base), Value::Const(offset), 32);
+                run.state.load_stack(slot)
+            })
+            .collect();
+        self.apply(instruction, run);
+        let proven = run.evidence == Evidence::Flow;
+        if run.mode != Bitness::Bits32 {
+            return if proven { Step::Stop } else { Step::Reject };
+        }
+
+        let mut resumes = false;
+        for word in words {
+            resumes |= self.resume_at(word, run);
+        }
+        match (resumes, proven) {
+            (true, _) => Step::Stop,
+            (false, false) => Step::Reject,
+            (false, true) if run.state.consumed_return_address() => Step::Stop,
+            (false, true) => self.function_returns(0, run),
+        }
+    }
+
+    fn resume_at(&mut self, word: Value, run: &mut Run) -> bool {
+        match word {
+            Value::Const(target) if self.image.is_backed(target) => {
+                self.notes.insert(run.current, Note::Target(target));
+                self.mark_decision(run);
+                self.stage_branch(target, run);
+                true
+            }
+            Value::ReturnAddress(shift) => {
+                self.function_returns(shift, run);
+                true
+            }
+            _ => false,
+        }
     }
 
     fn resume_after_kernel(&mut self, instruction: &Instruction, run: &mut Run) -> Step {
