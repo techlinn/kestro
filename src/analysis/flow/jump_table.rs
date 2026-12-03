@@ -1,7 +1,9 @@
-use iced_x86::{Instruction, InstructionInfoFactory, Mnemonic, OpKind};
+use iced_x86::{
+    Instruction, InstructionInfoFactory, InstructionInfoOptions, Mnemonic, OpAccess, OpKind,
+};
 
 use crate::analysis::decoder::InstructionDecoding;
-use crate::analysis::flow::machine_state::{Index, IndexBound, MachineState, Value};
+use crate::analysis::flow::machine_state::{Cell, Index, IndexBound, MachineState, Value};
 use crate::analysis::flow::value_tracking::{Memory, compared_cell, operand_value, track};
 use crate::loader::Image;
 
@@ -72,11 +74,14 @@ fn case_target(
         state.set_full_register(register, Value::Const(index));
     }
 
+    let mut cell_live = true;
     for &address in dispatch.since_bound {
         let instruction = decoding.decode(state.mode, address)?;
-        if !loads_index_cell(dispatch, &instruction, index, &mut state)? {
+        let kills_cell = kills_index_cell(dispatch, &instruction, info);
+        if !loads_index_cell(dispatch, &instruction, index, &mut state, cell_live)? {
             track(&mut state, &memory, &instruction, info);
         }
+        cell_live &= !kills_cell;
     }
 
     match operand_value(&mut state, &memory, dispatch.jump, 0) {
@@ -90,6 +95,7 @@ fn loads_index_cell(
     instruction: &Instruction,
     index: u64,
     state: &mut MachineState,
+    cell_live: bool,
 ) -> Option<bool> {
     let Index::Cell(cell) = dispatch.bound.index else {
         return Some(false);
@@ -101,15 +107,41 @@ fn loads_index_cell(
         instruction.mnemonic(),
         Mnemonic::Mov | Mnemonic::Movsxd | Mnemonic::Movzx
     );
-    if writes_register && reads_cell && plain_load {
-        state.set_register(destination.full_register(), Value::Const(index));
-        return Some(true);
+    if !(writes_register && reads_cell && plain_load) {
+        return Some(false);
     }
+    if !cell_live {
+        return None;
+    }
+    state.set_register(destination.full_register(), Value::Const(index));
+    Some(true)
+}
 
-    let moves_cell = writes_register
-        && [cell.base.full_register(), cell.index.full_register()]
-            .contains(&destination.full_register());
-    let overwrites_cell =
+fn kills_index_cell(
+    dispatch: &Dispatch<'_>,
+    instruction: &Instruction,
+    info: &mut InstructionInfoFactory,
+) -> bool {
+    let Index::Cell(cell) = dispatch.bound.index else {
+        return false;
+    };
+    let stores_cell =
         instruction.op0_kind() == OpKind::Memory && compared_cell(instruction) == cell;
-    (!moves_cell && !overwrites_cell).then_some(false)
+    stores_cell || moves_address(&cell, instruction, info)
+}
+
+fn moves_address(
+    cell: &Cell,
+    instruction: &Instruction,
+    info: &mut InstructionInfoFactory,
+) -> bool {
+    let used = info.info_options(instruction, InstructionInfoOptions::NO_MEMORY_USAGE);
+    used.used_registers().iter().any(|used| {
+        let writes = matches!(
+            used.access(),
+            OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+        );
+        let register = used.register().full_register();
+        writes && (register == cell.base.full_register() || register == cell.index.full_register())
+    })
 }
