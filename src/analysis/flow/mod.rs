@@ -133,7 +133,7 @@ impl<'a> Flow<'a> {
             trail: Vec::new(),
             resumes: Vec::new(),
             consumed_calls: BTreeSet::new(),
-            state_at_bound: MachineState::at_unknown_entry(image.bitness),
+            state_at_bound: MachineState::at_join(image.bitness),
             info: InstructionInfoFactory::new(),
             steps_left: (image.file_len() as u64).saturating_mul(STEPS_PER_BYTE),
         }
@@ -266,7 +266,7 @@ impl<'a> Flow<'a> {
             owner: task.owner,
             evidence: task.evidence,
             mode: task.mode,
-            state: MachineState::at_unknown_entry(task.mode),
+            state: MachineState::at_join(task.mode),
             head: 0,
             head_pending: true,
             rewalking: false,
@@ -394,9 +394,13 @@ impl<'a> Flow<'a> {
             run.head_pending = true;
         }
         if run.head_pending {
-            run.state = MachineState::at_unknown_entry(run.mode);
             let at_entry =
                 self.trail.is_empty() && self.calls.entry(run.owner) == Some(run.address);
+            run.state = if at_entry {
+                MachineState::at_entry(run.mode)
+            } else {
+                MachineState::at_join(run.mode)
+            };
             run.state.began_at_function_entry = at_entry && run.evidence == Evidence::Flow;
             run.head = self.trail.len();
             run.head_pending = false;

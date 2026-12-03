@@ -75,14 +75,17 @@ pub(super) struct MachineState {
 }
 
 impl MachineState {
-    pub(super) fn at_unknown_entry(mode: Bitness) -> Self {
-        let mut slots = [Value::Unknown; SLOT_COUNT];
-        slots[ENTRY_SLOT] = Value::ReturnAddress(0);
+    pub(super) fn at_entry(mode: Bitness) -> Self {
+        let mut state = Self::at_join(mode);
+        state.slots[ENTRY_SLOT] = Value::ReturnAddress(0);
+        state
+    }
 
+    pub(super) fn at_join(mode: Bitness) -> Self {
         MachineState {
             mode,
             registers: [Value::Unknown; 16],
-            slots,
+            slots: [Value::Unknown; SLOT_COUNT],
             depth: Some(0),
             flags_known: 0,
             flags_set: 0,
