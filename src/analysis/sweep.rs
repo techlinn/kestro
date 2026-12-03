@@ -74,11 +74,14 @@ pub(super) fn padding_len(decoding: &mut InstructionDecoding<'_>, address: u64) 
         return Some(1);
     }
     let instruction = decoding.decode(image.bitness, address)?;
-    let filler = matches!(
+    is_filler(&instruction).then_some(instruction.len() as u64)
+}
+
+pub(super) fn is_filler(instruction: &Instruction) -> bool {
+    matches!(
         instruction.mnemonic(),
         Mnemonic::Nop | Mnemonic::Int3 | Mnemonic::Hlt
-    ) || keeps_register(&instruction);
-    filler.then_some(instruction.len() as u64)
+    ) || keeps_register(instruction)
 }
 
 fn keeps_register(instruction: &Instruction) -> bool {

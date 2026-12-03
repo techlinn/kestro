@@ -23,6 +23,7 @@ use crate::analysis::flow::seh_frame::installed_handler;
 use crate::analysis::flow::value_tracking::{
     CellStore, Memory, add, memory_address, operand_value, track,
 };
+use crate::analysis::sweep::is_filler;
 use crate::loader::{Bitness, Image};
 use crate::loader::{FileFormat, Program};
 
@@ -524,6 +525,9 @@ impl<'a> Flow<'a> {
 
     fn fall_through(&mut self, instruction: &Instruction, run: &mut Run) -> Step {
         let next = run.mode.wrap(instruction.next_ip());
+        if self.runs_into_next_function(instruction, next, run) {
+            return Step::Stop;
+        }
         self.map.set_at(self.image, run.current, Flag::FallsThrough);
 
         let mark = self.map.marks_at(self.image, next);
@@ -532,6 +536,18 @@ impl<'a> Flow<'a> {
             run.head_pending = true;
         }
         Step::Next(next)
+    }
+
+    fn runs_into_next_function(&self, instruction: &Instruction, next: u64, run: &Run) -> bool {
+        let leaves = is_filler(instruction)
+            || matches!(
+                instruction.flow_control(),
+                FlowControl::Call | FlowControl::IndirectCall
+            );
+        leaves
+            && run.evidence == Evidence::Flow
+            && self.calls.known_function(next).is_some()
+            && self.calls.entry(run.owner) != Some(next)
     }
 
     fn straight(&mut self, instruction: &Instruction, run: &mut Run) -> Step {
