@@ -1,0 +1,111 @@
+mod code_map;
+mod decoder;
+mod emulator;
+mod flow;
+mod functions;
+mod gap_start;
+mod hashing;
+mod junk;
+mod listing;
+mod names;
+mod pairs;
+mod patched_code;
+mod protection;
+mod resolvers;
+mod roots;
+mod summary;
+mod sweep;
+mod xrefs;
+
+use crate::analysis::flow::Flow;
+use crate::analysis::names::Names;
+use crate::loader::Program;
+
+pub(crate) use code_map::Evidence;
+pub(crate) use decoder::CpuVendor;
+pub(crate) use emulator::{Layer, api_names, decoded_string, handler_resume, hash_of, return_site};
+pub(crate) use flow::{Note, SystemTable, linux_system_call};
+pub(crate) use functions::{Function, Kind};
+pub(crate) use hashing::FastMap;
+pub(crate) use listing::{Line, LineKind, Part, Selection};
+pub(crate) use names::{Label, NameSource};
+pub(crate) use summary::CodeSummary;
+pub(crate) use xrefs::{ReferenceIndex, StringUse};
+
+pub(super) struct Disassembly<'p> {
+    program: &'p Program,
+    vendor: CpuVendor,
+    flow: Flow<'p>,
+    names: Names<'p>,
+    layers: Vec<Layer>,
+}
+
+pub(super) fn analyze(program: &Program, vendor: CpuVendor) -> Disassembly<'_> {
+    let mut flow = walk_program(program, vendor);
+    flow.assign_owners();
+
+    let names = Names::collect(program, &mut flow);
+    let calls = emulator::ModelledCalls::new(program);
+    let layers = if program.il_only {
+        Vec::new()
+    } else {
+        emulated_layers(program, &flow, &calls)
+    };
+    Disassembly {
+        program,
+        vendor,
+        flow,
+        names,
+        layers,
+    }
+}
+
+fn emulated_layers(
+    program: &Program,
+    flow: &Flow<'_>,
+    calls: &emulator::ModelledCalls<'_>,
+) -> Vec<Layer> {
+    let mut chain = roots::startup_order(program);
+    chain.extend(program.entry);
+    let mut layers = emulator::emulate(&program.image, &chain, calls);
+    let writers = flow
+        .code_writers()
+        .iter()
+        .filter(|entry| !chain.contains(entry));
+    layers.extend(writers.flat_map(|&start| emulator::emulate(&program.image, &[start], calls)));
+    layers.sort_by_key(|layer| layer.start);
+    layers.dedup_by_key(|layer| layer.start);
+    layers
+}
+
+fn walk_program(program: &Program, vendor: CpuVendor) -> Flow<'_> {
+    let mut flow = Flow::new(program, vendor);
+    let demoted = roots::walk_named_roots(&mut flow, program);
+    roots::walk_pointer_roots(&mut flow, program, demoted);
+    flow.resolve_hoisted_tables();
+    flow.decode_strings();
+    flow.name_hashes();
+    if !program.il_only {
+        sweep::sweep_unreached_code(&mut flow, &program.image);
+    }
+    flow.settle_references();
+    flow
+}
+
+impl<'p> Disassembly<'p> {
+    pub(super) fn program(&self) -> &'p Program {
+        self.program
+    }
+
+    pub(super) fn layers(&self) -> &[Layer] {
+        &self.layers
+    }
+
+    pub(super) fn label(&self, address: u64) -> Option<Label<'p>> {
+        self.names.label(address)
+    }
+
+    pub(super) fn import(&self, slot: u64) -> Option<&'p str> {
+        self.names.import(slot)
+    }
+}

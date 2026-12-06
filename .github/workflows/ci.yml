@@ -1,0 +1,162 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        run: echo "version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)" >> "$GITHUB_OUTPUT"
+      - run: rustup toolchain install
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets --target x86_64-unknown-linux-musl --target x86_64-pc-windows-gnu -- -D warnings
+      - name: Build, the Linux binary statically linked with glibc
+        run: |
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=$HOME=~"
+          export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="--remap-path-prefix=$HOME=~"
+          cargo build --locked --release --target x86_64-unknown-linux-gnu --target x86_64-pc-windows-gnu
+      - name: The Linux binary needs no shared libraries
+        run: file target/x86_64-unknown-linux-gnu/release/kestro | grep -E -q 'static-pie linked|statically linked'
+      - run: target/x86_64-unknown-linux-gnu/release/kestro --info /bin/ls
+      - name: No build paths in the binaries
+        run: |
+          for binary in target/x86_64-unknown-linux-gnu/release/kestro target/x86_64-pc-windows-gnu/release/kestro.exe; do
+            test -f "$binary"
+            if grep -a -q "$HOME" "$binary"; then echo "$binary holds $HOME"; exit 1; fi
+          done
+      - name: The manifest and README match the toolchain and the help
+        run: |
+          rust=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          channel=$(sed -n 's/^channel = "\([0-9]*\.[0-9]*\).*"$/\1/p' rust-toolchain.toml)
+          test -n "$rust" && test "$rust" = "$channel"
+          k=target/x86_64-unknown-linux-gnu/release/kestro
+          "$k" --help | awk '/^(  |      )-/ { sub(/^ +/, ""); split($0, part, "  "); print part[1] }' | grep -o -- '-\{1,2\}[a-zA-Z][a-zA-Z-]*' | sort -u > help-options.txt
+          awk -F'|' '/^\| `-/ { print $2 }' README.md | grep -o -- '-\{1,2\}[a-zA-Z][a-zA-Z-]*' | sort -u > readme-options.txt
+          test -s help-options.txt
+          diff help-options.txt readme-options.txt
+      - name: Every JSON mode parses
+        run: |
+          k=target/x86_64-unknown-linux-gnu/release/kestro
+          entry=$("$k" --json --list /bin/ls | jq -r '[.functions[] | select(.kind == "entry")][0].address')
+          "$k" --json /bin/ls | jq -e . > /dev/null
+          "$k" --json --list /bin/ls | jq -e . > /dev/null
+          "$k" --json --info /bin/ls | jq -e . > /dev/null
+          "$k" --json --strings /bin/ls | jq -e . > /dev/null
+          "$k" --json --graph /bin/ls "$entry" | jq -e . > /dev/null
+          "$k" --json --diff /bin/ls /bin/cat | jq -e . > /dev/null
+          "$k" --json --pattern '48 8B ?? 24' | jq -e . > /dev/null
+          "$k" --jsonl /bin/ls | jq -e . > /dev/null
+          "$k" --jsonl --list /bin/ls | jq -e . > /dev/null
+          "$k" --json --check /bin/ls | jq -e . > /dev/null
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          linux=kestro-$VERSION-linux-x86_64
+          windows=kestro-$VERSION-windows-x86_64
+          mkdir -p "dist/$linux" "dist/$windows"
+          cp target/x86_64-unknown-linux-gnu/release/kestro LICENSE "dist/$linux/"
+          cp /usr/share/common-licenses/LGPL-2.1 "dist/$linux/LGPL-2.1"
+          printf '%s\n' \
+            "This kestro binary is statically linked with the GNU C Library (glibc)," \
+            "which is licensed under the GNU Lesser General Public License, version" \
+            "2.1 or later; its text is in LGPL-2.1. The kestro source at" \
+            "$SOURCE lets you rebuild the binary and link it with a" \
+            "modified glibc." > "dist/$linux/NOTICE"
+          cp target/x86_64-pc-windows-gnu/release/kestro.exe LICENSE "dist/$windows/"
+          kestro=target/x86_64-unknown-linux-gnu/release/kestro
+          "$kestro" --completions bash > "dist/$linux/kestro.bash"
+          "$kestro" --completions zsh > "dist/$linux/_kestro"
+          "$kestro" --completions fish > "dist/$linux/kestro.fish"
+          "$kestro" --man > "dist/$linux/kestro.1"
+          export TZ=UTC
+          stamp=$(git log -1 --format=%ct)
+          cd dist
+          find . -exec touch -h -d "@$stamp" {} +
+          for name in "$linux" "$windows"; do
+            find "$name" | LC_ALL=C sort | zip -q -X -@ "$name.zip"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zips
+          path: dist/*.zip
+
+  windows:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zips
+      - name: Run the Windows binary
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem kestro-*-windows-x86_64.zip
+          Expand-Archive $zip.FullName -DestinationPath unpacked
+          $kestro = (Get-ChildItem unpacked -Recurse -Filter kestro.exe | Select-Object -First 1).FullName
+          $dll = "$env:SystemRoot\System32\kernel32.dll"
+          & $kestro --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $kestro --info $dll > info.txt
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $kestro --list $dll > list.txt
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $kestro --no-pager $dll > listing.txt
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-Content info.txt -TotalCount 12
+          if ((Get-Content list.txt).Count -lt 100) { exit 1 }
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo install cargo-audit --version 0.22.1 --locked
+      - run: cargo audit
+
+  release:
+    if: github.event_name == 'push'
+    needs: [check, windows, audit]
+    runs-on: ubuntu-latest
+    concurrency: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.check.outputs.version }}
+    steps:
+      - id: new
+        run: gh release view "$TAG" > /dev/null 2>&1 || echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - if: steps.new.outputs.tag
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zips
+      - if: steps.new.outputs.tag
+        run: sha256sum -- *.zip > SHA256SUMS
+      - if: steps.new.outputs.tag
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: SHA256SUMS
+      - if: steps.new.outputs.tag
+        run: |
+          { echo '```'; cat SHA256SUMS; echo '```'; } > notes.md
+          gh release create "$TAG" ./*.zip SHA256SUMS --target "$GITHUB_SHA" --title "kestro $TAG" --notes-file notes.md --latest

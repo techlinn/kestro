@@ -1,0 +1,259 @@
+mod calls;
+mod execute;
+mod handler;
+mod machine;
+mod memory;
+
+use std::collections::BTreeSet;
+
+use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
+
+use crate::analysis::emulator::calls::{Loader, system_call};
+use crate::analysis::emulator::execute::{Flow, execute};
+use crate::analysis::emulator::machine::{Machine, OUTSIDE, mask};
+use crate::loader::{Bitness, Image};
+
+pub(crate) use calls::ModelledCalls;
+pub(crate) use handler::{HandlerKind, api_names, decoded_string, handler_resume, hash_of};
+
+const BUDGET: u64 = 20_000_000;
+const STARTUP_BUDGET: u64 = 2_000_000;
+const LAYER_GAP: u64 = 64;
+const LONGEST_INSTRUCTION: u64 = 15;
+const MOST_WALKED: usize = 500_000;
+const HELPER_BUDGET: u64 = 64;
+const LONGEST_SKIP: u64 = 256;
+
+pub(crate) struct Layer {
+    pub(crate) start: u64,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) starts: Vec<u64>,
+    pub(crate) names: Vec<(u64, String)>,
+    pub(crate) writer: u64,
+    pub(crate) mode: Bitness,
+}
+
+impl Layer {
+    pub(crate) fn instruction(&self, address: u64) -> Option<Instruction> {
+        let offset = usize::try_from(address.checked_sub(self.start)?).ok()?;
+        let bytes = self.bytes.get(offset..)?;
+        let mut decoder =
+            Decoder::try_with_ip(self.mode.bits(), bytes, address, DecoderOptions::NONE).ok()?;
+        let instruction = decoder.decode();
+        (!instruction.is_invalid()).then_some(instruction)
+    }
+
+    pub(crate) fn name(&self, address: u64) -> Option<&str> {
+        let index = self
+            .names
+            .binary_search_by_key(&address, |name| name.0)
+            .ok()?;
+        Some(self.names[index].1.as_str())
+    }
+}
+
+pub(crate) fn emulate(image: &Image, starts: &[u64], calls: &ModelledCalls<'_>) -> Vec<Layer> {
+    let mode = image.bitness;
+    let Some((&last, before)) = starts.split_last() else {
+        return Vec::new();
+    };
+    let Some(mut machine) = Machine::new(image, mode, last, OUTSIDE) else {
+        return Vec::new();
+    };
+    let Some(mut loader) = Loader::new(&mut machine, calls) else {
+        return Vec::new();
+    };
+    let mut executed = BTreeSet::new();
+    for &start in before {
+        if machine.restart(start, OUTSIDE).is_some() {
+            run(&mut machine, &mut loader, &mut executed, STARTUP_BUDGET);
+        }
+    }
+    if !before.is_empty() && machine.restart(last, OUTSIDE).is_none() {
+        return Vec::new();
+    }
+    run(&mut machine, &mut loader, &mut executed, BUDGET);
+    let walked = walk(&machine, &executed);
+    layers(&machine, &loader, &walked)
+}
+
+fn run(machine: &mut Machine<'_>, loader: &mut Loader, executed: &mut BTreeSet<u64>, budget: u64) {
+    for _ in 0..budget {
+        if machine.ip == OUTSIDE || step(machine, loader, executed).is_none() {
+            break;
+        }
+    }
+}
+
+pub(crate) fn return_site(image: &Image, callee: u64, back: u64) -> Option<u64> {
+    let mut machine = Machine::new(image, image.bitness, callee, back)?;
+    let word = u64::try_from(machine.word()).ok()?;
+    let returned = machine.registers[4].wrapping_add(word);
+    for _ in 0..HELPER_BUDGET {
+        let (instruction, _) = decode_at(&machine, machine.ip)?;
+        let next = instruction.next_ip() & mask(machine.width());
+        let target = match execute(&mut machine, &instruction)? {
+            Flow::Next => next,
+            Flow::Jump(target) => target,
+            Flow::Call(_) => return None,
+        };
+        if machine.registers[4] == returned {
+            let skip = target.wrapping_sub(back);
+            return (skip != 0 && skip <= LONGEST_SKIP).then_some(target);
+        }
+        machine.ip = target;
+    }
+    None
+}
+
+fn known_code(machine: &Machine<'_>, target: u64) -> bool {
+    let image = machine.memory.image();
+    let page = target & !0xfff;
+    machine.memory.is_dirty(target)
+        || machine.memory.fresh.contains(&page)
+        || image.is_backed(target) && image.is_executable(target)
+}
+
+fn decode_at(machine: &Machine<'_>, address: u64) -> Option<(Instruction, Vec<u8>)> {
+    let bytes = machine.memory.fetch(address);
+    let mut decoder =
+        Decoder::try_with_ip(machine.width(), &bytes, address, DecoderOptions::NONE).ok()?;
+    let instruction = decoder.decode();
+    (!instruction.is_invalid()).then_some((instruction, bytes))
+}
+
+fn rewritten(machine: &Machine<'_>, address: u64) -> Option<Instruction> {
+    if !machine.memory.is_dirty(address) {
+        return None;
+    }
+    let (instruction, bytes) = decode_at(machine, address)?;
+    let len = instruction.len();
+    let original = machine.memory.image().bytes_at(address, len);
+    (original != bytes.get(..len)).then_some(instruction)
+}
+
+fn step(
+    machine: &mut Machine<'_>,
+    loader: &mut Loader,
+    executed: &mut BTreeSet<u64>,
+) -> Option<()> {
+    let (instruction, _) = decode_at(machine, machine.ip)?;
+    if rewritten(machine, machine.ip).is_some() {
+        executed.insert(machine.ip);
+    }
+    let next = instruction.next_ip() & mask(machine.width());
+    let flow = match execute(machine, &instruction) {
+        Some(flow) => flow,
+        None if instruction.mnemonic() == Mnemonic::Syscall => {
+            system_call(machine)?;
+            Flow::Next
+        }
+        None => return None,
+    };
+    match flow {
+        Flow::Next => machine.ip = next,
+        Flow::Jump(target) if target == OUTSIDE || known_code(machine, target) => {
+            machine.ip = target;
+        }
+        Flow::Jump(target) => loader.call(machine, target)?,
+        Flow::Call(target) => {
+            machine.push(next)?;
+            if known_code(machine, target) {
+                machine.ip = target;
+            } else {
+                loader.call(machine, target)?;
+            }
+        }
+    }
+    Some(())
+}
+
+fn successors(instruction: &Instruction) -> Vec<u64> {
+    let next = instruction.next_ip();
+    let direct = matches!(
+        instruction.op0_kind(),
+        OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
+    );
+    let target = instruction.near_branch_target();
+    match instruction.flow_control() {
+        FlowControl::Next | FlowControl::IndirectCall | FlowControl::XbeginXabortXend => {
+            vec![next]
+        }
+        FlowControl::ConditionalBranch => vec![next, target],
+        FlowControl::Call if direct => vec![next, target],
+        FlowControl::UnconditionalBranch if direct => vec![target],
+        _ => Vec::new(),
+    }
+}
+
+fn walk(machine: &Machine<'_>, executed: &BTreeSet<u64>) -> BTreeSet<u64> {
+    let mut seen = BTreeSet::new();
+    let mut work: Vec<u64> = executed.iter().copied().collect();
+    while let Some(address) = work.pop() {
+        if seen.len() >= MOST_WALKED || seen.contains(&address) {
+            continue;
+        }
+        let Some(instruction) = rewritten(machine, address) else {
+            continue;
+        };
+        seen.insert(address);
+        work.extend(successors(&instruction));
+    }
+    seen
+}
+
+fn grouped(walked: &BTreeSet<u64>) -> Vec<Vec<u64>> {
+    let mut groups: Vec<Vec<u64>> = Vec::new();
+    for &address in walked {
+        let near = groups
+            .last()
+            .and_then(|group| group.last())
+            .is_some_and(|&last| address - last <= LAYER_GAP);
+        match groups.last_mut() {
+            Some(group) if near => group.push(address),
+            _ => groups.push(vec![address]),
+        }
+    }
+    groups
+}
+
+fn called_name(machine: &Machine<'_>, loader: &Loader, address: u64) -> Option<String> {
+    let (instruction, _) = decode_at(machine, address)?;
+    let transfer = matches!(instruction.mnemonic(), Mnemonic::Call | Mnemonic::Jmp);
+    let fixed = instruction.op0_kind() == OpKind::Memory
+        && (instruction.is_ip_rel_memory_operand()
+            || instruction.memory_base() == Register::None
+                && instruction.memory_index() == Register::None);
+    if !transfer || !fixed {
+        return None;
+    }
+    let slot = instruction.memory_displacement64();
+    let token = machine.memory.read(slot, machine.word())?;
+    loader.procedure(token).map(str::to_string)
+}
+
+fn layers(machine: &Machine<'_>, loader: &Loader, walked: &BTreeSet<u64>) -> Vec<Layer> {
+    grouped(walked)
+        .into_iter()
+        .filter_map(|starts| {
+            let start = *starts.first()?;
+            let end = starts.last()? + LONGEST_INSTRUCTION;
+            let bytes = (start..end)
+                .map_while(|address| machine.memory.byte(address))
+                .collect();
+            let writer = *machine.memory.dirty.get(&(start & !0xfff))?;
+            let names = starts
+                .iter()
+                .filter_map(|&at| Some((at, called_name(machine, loader, at)?)))
+                .collect();
+            Some(Layer {
+                start,
+                bytes,
+                starts,
+                names,
+                writer,
+                mode: machine.mode,
+            })
+        })
+        .collect()
+}

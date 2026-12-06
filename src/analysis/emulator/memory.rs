@@ -1,0 +1,129 @@
+use crate::analysis::hashing::{FastMap, FastSet};
+use crate::loader::{Bitness, Image};
+
+const PAGE: u64 = 0x1000;
+const MOST_PAGES: usize = 0x8000;
+
+pub(super) fn stack_top(mode: Bitness) -> u64 {
+    match mode {
+        Bitness::Bits32 => 0x7ff0_0000,
+        Bitness::Bits64 => 0x7fff_fff0_0000,
+    }
+}
+
+fn stack_window(mode: Bitness) -> (u64, u64) {
+    let top = stack_top(mode);
+    (top - 0x10_0000, top + PAGE)
+}
+
+pub(super) struct Memory<'a> {
+    image: &'a Image,
+    mode: Bitness,
+    pages: FastMap<u64, Box<[u8]>>,
+    pub(super) dirty: FastMap<u64, u64>,
+    pub(super) fresh: FastSet<u64>,
+    next_fresh: u64,
+}
+
+impl<'a> Memory<'a> {
+    pub(super) fn new(image: &'a Image, mode: Bitness) -> Self {
+        Memory {
+            image,
+            mode,
+            pages: FastMap::default(),
+            dirty: FastMap::default(),
+            fresh: FastSet::default(),
+            next_fresh: 0x6000_0000,
+        }
+    }
+
+    pub(super) fn image(&self) -> &'a Image {
+        self.image
+    }
+
+    fn page_of(address: u64) -> u64 {
+        address & !(PAGE - 1)
+    }
+
+    fn mapped(&self, address: u64) -> bool {
+        let (low, high) = stack_window(self.mode);
+        self.image.is_mapped(address) || (low..high).contains(&address)
+    }
+
+    pub(super) fn byte(&self, address: u64) -> Option<u8> {
+        let page = Self::page_of(address);
+        if let Some(bytes) = self.pages.get(&page) {
+            return bytes.get(usize::try_from(address - page).ok()?).copied();
+        }
+        if let Some(bytes) = self.image.bytes_at(address, 1) {
+            return bytes.first().copied();
+        }
+        (self.mapped(address) || self.fresh.contains(&page)).then_some(0)
+    }
+
+    pub(super) fn read(&self, address: u64, len: usize) -> Option<u64> {
+        let mut bytes = [0u8; 8];
+        for (offset, slot) in (0u64..).zip(bytes.iter_mut().take(len)) {
+            *slot = self.byte(address.wrapping_add(offset))?;
+        }
+        Some(u64::from_le_bytes(bytes))
+    }
+
+    fn page_mut(&mut self, address: u64) -> Option<&mut [u8]> {
+        let page = Self::page_of(address);
+        if !self.pages.contains_key(&page) {
+            if self.pages.len() >= MOST_PAGES
+                || !self.mapped(address) && !self.fresh.contains(&page)
+            {
+                return None;
+            }
+            let mut bytes = vec![0u8; 0x1000].into_boxed_slice();
+            for (slot, offset) in bytes.iter_mut().zip(0u64..) {
+                *slot = self.byte(page + offset).unwrap_or(0);
+            }
+            self.pages.insert(page, bytes);
+        }
+        self.pages.get_mut(&page).map(|bytes| &mut bytes[..])
+    }
+
+    pub(super) fn write(
+        &mut self,
+        address: u64,
+        len: usize,
+        value: u64,
+        writer: u64,
+    ) -> Option<()> {
+        for (offset, byte) in (0u64..).zip(value.to_le_bytes().into_iter().take(len)) {
+            let at = address.wrapping_add(offset);
+            let page = Self::page_of(at);
+            let bytes = self.page_mut(at)?;
+            let index = usize::try_from(at - page).ok()?;
+            *bytes.get_mut(index)? = byte;
+            self.dirty.insert(page, writer);
+        }
+        Some(())
+    }
+
+    pub(super) fn allocate(&mut self, size: u64) -> Option<u64> {
+        let pages = size.div_ceil(PAGE).max(1);
+        if pages > u64::try_from(MOST_PAGES).ok()? {
+            return None;
+        }
+        let start = self.next_fresh;
+        for index in 0..pages {
+            self.fresh.insert(start + index * PAGE);
+        }
+        self.next_fresh = start.checked_add((pages + 1) * PAGE)?;
+        Some(start)
+    }
+
+    pub(super) fn fetch(&self, address: u64) -> Vec<u8> {
+        (0..15u64)
+            .map_while(|offset| self.byte(address.wrapping_add(offset)))
+            .collect()
+    }
+
+    pub(super) fn is_dirty(&self, address: u64) -> bool {
+        self.dirty.contains_key(&Self::page_of(address))
+    }
+}
