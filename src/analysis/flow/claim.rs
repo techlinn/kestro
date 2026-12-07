@@ -66,6 +66,15 @@ impl Flow<'_> {
         true
     }
 
+    pub(crate) fn claim_trap(&mut self, place: Place, len: usize) {
+        let owner = self
+            .map
+            .instruction_ending_at(place)
+            .map_or(LABEL_OWNER, |before| self.map.owner(before));
+        self.map
+            .record_instruction(place, len, Evidence::Sweep, owner);
+    }
+
     pub(super) fn evict_weaker(&mut self, place: Place, len: usize, evidence: Evidence) {
         let first = place.offset.saturating_sub(14);
         let last = (place.offset + len).min(self.image.span_bytes(place.span).len());

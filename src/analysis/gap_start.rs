@@ -3,7 +3,7 @@ use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 use crate::analysis::code_map::{Evidence, Place};
 use crate::analysis::decoder::InstructionDecoding;
 use crate::analysis::flow::Flow;
-use crate::analysis::sweep::padding_len;
+use crate::analysis::sweep::{is_hot_patch, padding_len};
 
 pub(super) const FUNCTION_SCORE: u32 = 4;
 const ALIGNMENT: u64 = 16;
@@ -80,12 +80,6 @@ fn prologue_score(decoding: &mut InstructionDecoding<'_>, address: u64) -> u32 {
         u32::from(is_setup(&instruction))
     };
     score + setup
-}
-
-fn is_hot_patch(instruction: &Instruction) -> bool {
-    instruction.mnemonic() == Mnemonic::Mov
-        && instruction.op0_register() == Register::EDI
-        && instruction.op1_register() == Register::EDI
 }
 
 fn is_frame_push(instruction: &Instruction) -> bool {
