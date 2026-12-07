@@ -9,8 +9,10 @@ use crate::pattern::maker::masked_bytes;
 use crate::pattern::profiles::Profile;
 
 const SHORTEST_CODE: usize = 8;
+const MOST_GAP_PAIRS: usize = 4096;
 
 type Placed = (u64, Vec<(u8, u8)>);
+type Gap<'g> = &'g [(u64, usize)];
 
 struct Side<'p> {
     functions: Vec<Function<'p>>,
@@ -145,6 +147,17 @@ fn compare(old: &Side<'_>, new: &Side<'_>) -> Report {
         (old, new),
         (&mut old_done, &mut new_done),
     );
+    let anchors = [by_name, by_body, in_order]
+        .concat()
+        .into_iter()
+        .map(|(before, after)| (old.functions[before].address, new.functions[after].address))
+        .collect();
+    for (before, after) in aligned_pairs((old, new), anchors, (&old_done, &new_done)) {
+        old_done.insert(before);
+        new_done.insert(after);
+        report.changed.push((before, after));
+    }
+    report.changed.sort_unstable();
     report.removed = (0..old.functions.len())
         .filter(|index| !old_done.contains(index))
         .collect();
@@ -152,6 +165,122 @@ fn compare(old: &Side<'_>, new: &Side<'_>) -> Report {
         .filter(|index| !new_done.contains(index))
         .collect();
     report
+}
+
+fn ordered_anchors(mut anchors: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    anchors.sort_unstable();
+    let mut tails: Vec<usize> = Vec::new();
+    let mut before: Vec<Option<usize>> = vec![None; anchors.len()];
+    for (at, &(_, new)) in anchors.iter().enumerate() {
+        let length = tails.partition_point(|&tail| anchors[tail].1 < new);
+        before[at] = length.checked_sub(1).map(|shorter| tails[shorter]);
+        if length == tails.len() {
+            tails.push(at);
+        } else {
+            tails[length] = at;
+        }
+    }
+    let mut chain = Vec::new();
+    let mut next = tails.last().copied();
+    while let Some(at) = next {
+        chain.push(anchors[at]);
+        next = before[at];
+    }
+    chain.reverse();
+    chain
+}
+
+fn left_over(side: &Side<'_>, done: &HashSet<usize>) -> Vec<(u64, usize)> {
+    let mut left: Vec<(u64, usize)> = (0..side.functions.len())
+        .filter(|index| !done.contains(index))
+        .map(|index| (side.functions[index].address, index))
+        .collect();
+    left.sort_unstable();
+    left
+}
+
+fn aligned_pairs(
+    (old, new): (&Side<'_>, &Side<'_>),
+    anchors: Vec<(u64, u64)>,
+    (old_done, new_done): (&HashSet<usize>, &HashSet<usize>),
+) -> Vec<(usize, usize)> {
+    let (old_left, new_left) = (left_over(old, old_done), left_over(new, new_done));
+    let mut chain = ordered_anchors(anchors);
+    chain.push((u64::MAX, u64::MAX));
+    let (mut old_from, mut new_from) = (0, 0);
+    let mut pairs = Vec::new();
+    for (old_end, new_end) in chain {
+        let old_to = old_left
+            .partition_point(|left| left.0 < old_end)
+            .max(old_from);
+        let new_to = new_left
+            .partition_point(|left| left.0 < new_end)
+            .max(new_from);
+        let gaps = (&old_left[old_from..old_to], &new_left[new_from..new_to]);
+        pairs.extend(gap_pairs((old, new), gaps));
+        (old_from, new_from) = (old_to, new_to);
+    }
+    pairs
+}
+
+fn shingles(code: &[(u8, u8)]) -> HashSet<u64> {
+    code.windows(4)
+        .map(|window| {
+            window.iter().fold(0, |key, &(value, mask)| {
+                key << 16 | u64::from(value) << 8 | u64::from(mask)
+            })
+        })
+        .collect()
+}
+
+fn shingled(side: &Side<'_>, gap: Gap<'_>) -> Vec<(usize, HashSet<u64>)> {
+    gap.iter()
+        .filter(|&&(_, index)| side.code[index].len() >= SHORTEST_CODE)
+        .map(|&(_, index)| (index, shingles(&side.code[index])))
+        .collect()
+}
+
+fn similarity(old: &HashSet<u64>, new: &HashSet<u64>) -> Option<(usize, usize)> {
+    let shared = old.intersection(new).count();
+    let union = old.len() + new.len() - shared;
+    (shared > 0 && 2 * shared >= union).then_some((shared, union))
+}
+
+fn gap_pairs(
+    (old, new): (&Side<'_>, &Side<'_>),
+    (old_gap, new_gap): (Gap<'_>, Gap<'_>),
+) -> Vec<(usize, usize)> {
+    if old_gap.len() * new_gap.len() > MOST_GAP_PAIRS {
+        return Vec::new();
+    }
+    let (before, after) = (shingled(old, old_gap), shingled(new, new_gap));
+    let mut scored: Vec<(usize, usize, usize, usize)> = before
+        .iter()
+        .flat_map(|(old_index, old_set)| {
+            after.iter().filter_map(move |(new_index, new_set)| {
+                let (shared, union) = similarity(old_set, new_set)?;
+                Some((shared, union, *old_index, *new_index))
+            })
+        })
+        .collect();
+    scored.sort_unstable_by(|left, right| {
+        (right.0 * left.1)
+            .cmp(&(left.0 * right.1))
+            .then((left.2, left.3).cmp(&(right.2, right.3)))
+    });
+    let (mut old_taken, mut new_taken) = (HashSet::new(), HashSet::new());
+    scored
+        .into_iter()
+        .filter(|&(_, _, before, after)| {
+            let free = !old_taken.contains(&before) && !new_taken.contains(&after);
+            if free {
+                old_taken.insert(before);
+                new_taken.insert(after);
+            }
+            free
+        })
+        .map(|(_, _, before, after)| (before, after))
+        .collect()
 }
 
 fn take_code_pairs(
