@@ -28,12 +28,14 @@ pub(crate) fn against_text(
         .map(|found| (pieces[found.start].address, &found.pattern));
     let mut text = String::from("\nagainst other builds\n");
     let mut changed = vec![false; length];
+    let mut missed = 0;
     for file in files {
         let other = crate::loader::load(file, None, false)?;
         let hits = find(&other, &top.pattern);
         let name = file.display();
         let [hit] = hits.as_slice() else {
             let _ = writeln!(text, "{name}: {} matches", hits.len());
+            missed += 1;
             continue;
         };
         let there = other.image.bytes_at(*hit, length).unwrap_or_default();
@@ -47,17 +49,27 @@ pub(crate) fn against_text(
             text.push_str(&runner_verdict(&other, (start, *hit), runner));
         }
     }
+    text.push_str(&across_builds(
+        &top.pattern,
+        &changed,
+        (missed, files.len()),
+    ));
+    Ok(text)
+}
+
+fn across_builds(pattern: &Pattern, changed: &[bool], (missed, builds): (usize, usize)) -> String {
+    if missed > 0 {
+        return format!("across builds none: {missed} of {builds} builds have no single match\n");
+    }
     let merged = Pattern {
-        bytes: top
-            .pattern
+        bytes: pattern
             .bytes()
             .iter()
-            .zip(&changed)
+            .zip(changed)
             .map(|(&(value, mask), &differs)| if differs { (0, 0) } else { (value, mask) })
             .collect(),
     };
-    let _ = writeln!(text, "across builds {}", native(&merged));
-    Ok(text)
+    format!("across builds {}\n", native(&merged))
 }
 
 fn runner_breaks(
