@@ -60,6 +60,7 @@ fn relocations(file: &[u8], headers: &ElfHeaders) -> Vec<Relocation> {
     let wide = headers.layout == Bitness::Bits64;
     let word = headers.layout.pointer_bytes() as u64;
     let mut found = Vec::new();
+    let mut budget = MOST_RELOCATIONS;
     for table in &headers.sections {
         let with_addend = table.kind == SECTION_RELA;
         if !with_addend && table.kind != SECTION_REL {
@@ -73,13 +74,21 @@ fn relocations(file: &[u8], headers: &ElfHeaders) -> Vec<Relocation> {
             continue;
         };
         let entry_len = word * if with_addend { 3 } else { 2 };
-        let count = (table.len / entry_len).min(MOST_RELOCATIONS);
+        let count = entry_count(file, table, entry_len).min(budget);
+        budget -= count;
         found.extend((0..count).filter_map(|index| {
             let at = usize::try_from(table.offset + index * entry_len).ok()?;
             read_relocation(file, at, (target, wide, with_addend))
         }));
     }
     found
+}
+
+fn entry_count(file: &[u8], table: &Section, entry_len: u64) -> u64 {
+    let room = u64::try_from(file.len())
+        .unwrap_or(u64::MAX)
+        .saturating_sub(table.offset);
+    table.len.min(room) / entry_len
 }
 
 fn read_relocation(
@@ -154,7 +163,7 @@ fn symbol_table(file: &[u8], headers: &ElfHeaders) -> HashMap<u64, ObjectSymbol>
     } else {
         16
     };
-    (0..table.len / entry_len)
+    (0..entry_count(file, table, entry_len))
         .filter_map(|index| {
             let at = usize::try_from(table.offset + index * entry_len).ok()?;
             Some((index, read_symbol(file, headers, at, strings)?))
