@@ -1,14 +1,21 @@
+mod apis;
 mod calls;
+mod exceptions;
 mod execute;
+mod extended;
 mod handler;
 mod machine;
 mod memory;
+mod models;
+mod process;
+mod vector;
 
 use std::collections::BTreeSet;
 
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 
 use crate::analysis::emulator::calls::{Loader, system_call};
+use crate::analysis::emulator::exceptions::{ACCESS_VIOLATION, HANDLER_RETURN, raise, resume};
 use crate::analysis::emulator::execute::{Flow, execute};
 use crate::analysis::emulator::machine::{Machine, OUTSIDE, mask};
 use crate::loader::{Bitness, Image};
@@ -23,6 +30,9 @@ const LONGEST_INSTRUCTION: u64 = 15;
 const MOST_WALKED: usize = 500_000;
 const HELPER_BUDGET: u64 = 64;
 const LONGEST_SKIP: u64 = 256;
+const TRAIL: usize = 32;
+const NULL_PAGE: u64 = 0x1_0000;
+const TRAIL_LEN: u64 = 32;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Halt {
@@ -32,8 +42,11 @@ pub(crate) enum Halt {
     Unsupported(String),
     Unmodelled(String),
     Outside(u64),
+    Exited(String),
     Segment,
-    Memory,
+    Exception(u64),
+    Repeats(u64),
+    Memory(Option<u64>),
 }
 
 pub(crate) struct EmulatedRun {
@@ -41,6 +54,7 @@ pub(crate) struct EmulatedRun {
     pub(crate) executed: u64,
     pub(crate) stopped_at: u64,
     pub(crate) halt: Halt,
+    pub(crate) trail: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -90,8 +104,9 @@ pub(crate) fn emulate(image: &Image, starts: &[u64], calls: &ModelledCalls<'_>) 
     };
     let mut executed = BTreeSet::new();
     let mut runs = Vec::new();
+    let arguments = calls.entry_arguments();
     for &start in before {
-        if machine.restart(start, OUTSIDE).is_some() {
+        if machine.call_with(start, &arguments, OUTSIDE).is_some() {
             runs.push(run(
                 &mut machine,
                 &mut loader,
@@ -100,10 +115,22 @@ pub(crate) fn emulate(image: &Image, starts: &[u64], calls: &ModelledCalls<'_>) 
             ));
         }
     }
-    if !before.is_empty() && machine.restart(last, OUTSIDE).is_none() {
+    if machine.call_with(last, &arguments, OUTSIDE).is_none() {
         return Emulation::default();
     }
     runs.push(run(&mut machine, &mut loader, &mut executed, BUDGET));
+    let mut started = 0;
+    while let Some(&(start, parameter)) = loader.threads.get(started) {
+        started += 1;
+        if machine.call_with(start, &[parameter], OUTSIDE).is_some() {
+            runs.push(run(
+                &mut machine,
+                &mut loader,
+                &mut executed,
+                STARTUP_BUDGET,
+            ));
+        }
+    }
     let walked = walk(&machine, &executed);
     Emulation {
         layers: layers(&machine, &loader, &walked),
@@ -119,6 +146,7 @@ fn run(
 ) -> EmulatedRun {
     let start = machine.ip;
     let mut count = 0;
+    let mut trail = [0u64; TRAIL];
     let (stopped_at, halt) = loop {
         let at = machine.ip;
         if at == OUTSIDE {
@@ -127,16 +155,30 @@ fn run(
         if count == budget {
             break (at, Halt::Budget);
         }
-        if step(machine, loader, executed).is_none() {
-            break (at, machine.halt.take().unwrap_or(Halt::Memory));
+        if at == HANDLER_RETURN && resume(machine).is_none() {
+            break (at, Halt::Exception(0));
         }
+        if at == HANDLER_RETURN {
+            continue;
+        }
+        machine.memory.fault.set(None);
+        if step(machine, loader, executed).is_none() {
+            let fault = machine.memory.fault.take();
+            break (at, machine.halt.take().unwrap_or(Halt::Memory(fault)));
+        }
+        trail[usize::try_from(count % TRAIL_LEN).unwrap_or(0)] = at;
         count += 1;
     };
+    let kept = count.min(TRAIL_LEN);
+    let trail = (count - kept..count)
+        .filter_map(|index| trail.get(usize::try_from(index % TRAIL_LEN).ok()?).copied())
+        .collect();
     EmulatedRun {
         start,
         executed: count,
         stopped_at,
         halt,
+        trail,
     }
 }
 
@@ -207,22 +249,18 @@ fn step(
             system_call(machine)?;
             Flow::Next
         }
-        None => {
-            if machine.halt.is_none() && segment {
-                machine.halt = Some(Halt::Segment);
-            }
-            return None;
-        }
+        None => return exception(machine, segment),
     };
     match flow {
         Flow::Next => machine.ip = next,
+        Flow::Jump(target) if loader.procedure(target).is_some() => loader.call(machine, target)?,
         Flow::Jump(target) if target == OUTSIDE || known_code(machine, target) => {
             machine.ip = target;
         }
         Flow::Jump(target) => loader.call(machine, target)?,
         Flow::Call(target) => {
             machine.push(next)?;
-            if known_code(machine, target) {
+            if loader.procedure(target).is_none() && known_code(machine, target) {
                 machine.ip = target;
             } else {
                 loader.call(machine, target)?;
@@ -230,6 +268,30 @@ fn step(
         }
     }
     Some(())
+}
+
+fn exception(machine: &mut Machine<'_>, segment: bool) -> Option<()> {
+    let null_page = machine
+        .memory
+        .fault
+        .get()
+        .is_some_and(|address| address < NULL_PAGE);
+    let code = machine
+        .raised
+        .take()
+        .or_else(|| null_page.then_some(ACCESS_VIOLATION));
+    if let Some(code) = code {
+        let at = machine.ip;
+        if raise(machine, code, at).is_some() {
+            machine.memory.fault.set(None);
+            return Some(());
+        }
+        machine.halt = Some(Halt::Exception(code));
+    }
+    if machine.halt.is_none() && segment {
+        machine.halt = Some(Halt::Segment);
+    }
+    None
 }
 
 fn successors(instruction: &Instruction) -> Vec<u64> {

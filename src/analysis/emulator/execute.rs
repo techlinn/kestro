@@ -1,9 +1,13 @@
 use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 
 use crate::analysis::emulator::Halt;
+use crate::analysis::emulator::exceptions::{BREAKPOINT, ILLEGAL_INSTRUCTION, SINGLE_STEP};
+use crate::analysis::emulator::extended::{extended, handles};
 use crate::analysis::emulator::machine::{CARRY, Machine, OVERFLOW, mask};
 
 const MOST_ROUNDS: u64 = 0x100_0000;
+const FAST_FAIL: u8 = 0x29;
+const CONTROL_WORD: u64 = 0x027f;
 
 pub(super) enum Flow {
     Next,
@@ -251,6 +255,7 @@ fn string(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flow> 
     let mut rounds = if repeats { machine.get(cx)? } else { 1 };
     let searches = compares(instruction.mnemonic());
     if rounds > MOST_ROUNDS && !searches {
+        machine.halt = Some(Halt::Repeats(rounds));
         return None;
     }
     let mut left = MOST_ROUNDS;
@@ -480,10 +485,29 @@ fn store_environment(machine: &mut Machine<'_>, instruction: &Instruction) -> Op
 fn x87(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flow> {
     match instruction.mnemonic() {
         Mnemonic::Fnstenv | Mnemonic::Fstenv => store_environment(machine, instruction)?,
-        Mnemonic::Fnstcw | Mnemonic::Fstcw | Mnemonic::Fnstsw | Mnemonic::Fstsw => return None,
+        Mnemonic::Fnstcw | Mnemonic::Fstcw => {
+            machine.write(instruction, 0, CONTROL_WORD)?;
+        }
+        Mnemonic::Fnstsw | Mnemonic::Fstsw => {
+            machine.write(instruction, 0, 0)?;
+        }
         _ => machine.x87_ip = instruction.ip(),
     }
     Some(Flow::Next)
+}
+
+fn interrupt(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flow> {
+    if instruction.mnemonic() == Mnemonic::Int && instruction.immediate8() == FAST_FAIL {
+        machine.halt = Some(Halt::Exited("int 0x29".to_string()));
+        return None;
+    }
+    machine.raised = match instruction.mnemonic() {
+        Mnemonic::Int3 => Some(BREAKPOINT),
+        Mnemonic::Int1 => Some(SINGLE_STEP),
+        Mnemonic::Ud0 | Mnemonic::Ud1 | Mnemonic::Ud2 => Some(ILLEGAL_INSTRUCTION),
+        _ => return unsupported(machine, instruction.mnemonic()),
+    };
+    None
 }
 
 fn unsupported(machine: &mut Machine<'_>, mnemonic: Mnemonic) -> Option<Flow> {
@@ -514,7 +538,7 @@ pub(super) fn execute(machine: &mut Machine<'_>, instruction: &Instruction) -> O
         | Mnemonic::Sar
         | Mnemonic::Rol
         | Mnemonic::Ror => shift(machine, instruction),
-        Mnemonic::Imul => multiply(machine, instruction),
+        Mnemonic::Imul if instruction.op_count() > 1 => multiply(machine, instruction),
         Mnemonic::Mov
         | Mnemonic::Movzx
         | Mnemonic::Movsx
@@ -527,10 +551,23 @@ pub(super) fn execute(machine: &mut Machine<'_>, instruction: &Instruction) -> O
         | Mnemonic::Jecxz
         | Mnemonic::Jrcxz
         | Mnemonic::Jcxz => counter(machine, instruction),
+        _ => control(machine, instruction),
+    }
+}
+
+fn control(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flow> {
+    match instruction.mnemonic() {
         Mnemonic::Push | Mnemonic::Pop | Mnemonic::Leave | Mnemonic::Pushad | Mnemonic::Popad => {
             stack(machine, instruction)
         }
         Mnemonic::Jmp | Mnemonic::Call | Mnemonic::Ret => transfer(machine, instruction),
+        Mnemonic::Int
+        | Mnemonic::Int3
+        | Mnemonic::Int1
+        | Mnemonic::Into
+        | Mnemonic::Ud0
+        | Mnemonic::Ud1
+        | Mnemonic::Ud2 => interrupt(machine, instruction),
         Mnemonic::Cdq | Mnemonic::Cqo | Mnemonic::Cwde | Mnemonic::Cdqe => {
             widen(machine, instruction)
         }
@@ -548,6 +585,7 @@ pub(super) fn execute(machine: &mut Machine<'_>, instruction: &Instruction) -> O
             conditional(machine, instruction)
         }
         _ if instruction.is_string_instruction() => string(machine, instruction),
+        mnemonic if handles(mnemonic) => extended(machine, instruction),
         mnemonic => unsupported(machine, mnemonic),
     }
 }

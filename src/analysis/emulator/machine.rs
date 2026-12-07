@@ -9,6 +9,7 @@ pub(super) const PARITY: u16 = 0x4;
 pub(super) const ZERO: u16 = 0x40;
 pub(super) const SIGN: u16 = 0x80;
 pub(super) const OVERFLOW: u16 = 0x800;
+const SHADOW_SPACE: u64 = 0x20;
 
 // the return address pushed before the entry point; reaching it ends the run
 pub(super) const OUTSIDE: u64 = 0xdead_0000;
@@ -40,6 +41,11 @@ pub(super) struct Machine<'a> {
     pub(super) x87_ip: u64,
     pub(super) memory: Memory<'a>,
     pub(super) halt: Option<Halt>,
+    pub(super) thread_block: Option<u64>,
+    pub(super) cycles: u64,
+    pub(super) vectors: [u128; 16],
+    pub(super) raised: Option<u64>,
+    pub(super) dispatching: Option<u64>,
 }
 
 impl<'a> Machine<'a> {
@@ -53,18 +59,34 @@ impl<'a> Machine<'a> {
             x87_ip: 0,
             memory: Memory::new(image, mode),
             halt: None,
+            thread_block: None,
+            cycles: 0,
+            vectors: [0; 16],
+            raised: None,
+            dispatching: None,
         };
         machine.registers[4] = stack_top(mode);
         machine.push(back)?;
         Some(machine)
     }
 
-    pub(super) fn restart(&mut self, start: u64, back: u64) -> Option<()> {
+    pub(super) fn call_with(&mut self, start: u64, arguments: &[u64], back: u64) -> Option<()> {
         self.registers = [0; 16];
         self.registers[4] = stack_top(self.mode);
         self.flags = 0;
         self.backwards = false;
         self.ip = start;
+        if self.mode == Bitness::Bits64 {
+            let registers = [Register::RCX, Register::RDX, Register::R8, Register::R9];
+            for (register, &value) in registers.into_iter().zip(arguments) {
+                self.set(register, value)?;
+            }
+            self.registers[4] -= SHADOW_SPACE;
+        } else {
+            for &value in arguments.iter().rev() {
+                self.push(value)?;
+            }
+        }
         self.push(back)
     }
 
@@ -96,15 +118,20 @@ impl<'a> Machine<'a> {
 
     pub(super) fn address(&self, instruction: &Instruction, operand: u32) -> Option<u64> {
         let segment = instruction.memory_segment();
-        if segment == Register::FS || segment == Register::GS {
-            return None;
-        }
+        let base = match (segment, self.mode) {
+            (Register::FS, Bitness::Bits32) | (Register::GS, Bitness::Bits64) => {
+                self.thread_block?
+            }
+            (Register::FS | Register::GS, _) => return None,
+            _ => 0,
+        };
         let address = instruction.virtual_address(operand, 0, |register, _, _| {
             if register.is_segment_register() {
                 return Some(0);
             }
             self.get(register)
         })?;
+        let address = address.wrapping_add(base);
         Some(address & mask(self.width()))
     }
 

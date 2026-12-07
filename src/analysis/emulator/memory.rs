@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use crate::analysis::hashing::{FastMap, FastSet};
 use crate::loader::{Bitness, Image};
 
@@ -23,6 +25,7 @@ pub(super) struct Memory<'a> {
     pub(super) dirty: FastMap<u64, u64>,
     pub(super) fresh: FastSet<u64>,
     next_fresh: u64,
+    pub(super) fault: Cell<Option<u64>>,
 }
 
 impl<'a> Memory<'a> {
@@ -34,6 +37,7 @@ impl<'a> Memory<'a> {
             dirty: FastMap::default(),
             fresh: FastSet::default(),
             next_fresh: 0x6000_0000,
+            fault: Cell::new(None),
         }
     }
 
@@ -58,7 +62,11 @@ impl<'a> Memory<'a> {
         if let Some(bytes) = self.image.bytes_at(address, 1) {
             return bytes.first().copied();
         }
-        (self.mapped(address) || self.fresh.contains(&page)).then_some(0)
+        let readable = self.mapped(address) || self.fresh.contains(&page);
+        if !readable {
+            self.fault.set(Some(address));
+        }
+        readable.then_some(0)
     }
 
     pub(super) fn read(&self, address: u64, len: usize) -> Option<u64> {
@@ -75,6 +83,7 @@ impl<'a> Memory<'a> {
             if self.pages.len() >= MOST_PAGES
                 || !self.mapped(address) && !self.fresh.contains(&page)
             {
+                self.fault.set(Some(address));
                 return None;
             }
             let mut bytes = vec![0u8; 0x1000].into_boxed_slice();
@@ -100,6 +109,17 @@ impl<'a> Memory<'a> {
             let index = usize::try_from(at - page).ok()?;
             *bytes.get_mut(index)? = byte;
             self.dirty.insert(page, writer);
+        }
+        Some(())
+    }
+
+    pub(super) fn place(&mut self, address: u64, bytes: &[u8]) -> Option<()> {
+        for (offset, &byte) in (0u64..).zip(bytes) {
+            let at = address.checked_add(offset)?;
+            let page = Self::page_of(at);
+            self.fresh.insert(page);
+            let target = self.page_mut(at)?;
+            *target.get_mut(usize::try_from(at - page).ok()?)? = byte;
         }
         Some(())
     }

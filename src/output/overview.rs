@@ -108,8 +108,17 @@ fn outcome(run: &EmulatedRun) -> String {
         Halt::Outside(target) => {
             format!("stopped at {at:#x}: jumps to {target:#x}, outside known code")
         }
+        Halt::Exited(name) => format!("exited at {at:#x} through {name}"),
         Halt::Segment => format!("stopped at {at:#x}: reads through fs or gs"),
-        Halt::Memory => format!("stopped at {at:#x}: touches unmapped memory"),
+        Halt::Repeats(count) => format!("stopped at {at:#x}: repeats {count} times"),
+        Halt::Exception(0) => format!("stopped at {at:#x}: an exception handler did not resume"),
+        Halt::Exception(code) => {
+            format!("stopped at {at:#x}: raises exception {code:#x} with no handler")
+        }
+        Halt::Memory(Some(address)) => {
+            format!("stopped at {at:#x}: touches unmapped memory at {address:#x}")
+        }
+        Halt::Memory(None) => format!("stopped at {at:#x}: an operand could not be evaluated"),
     }
 }
 
@@ -121,8 +130,11 @@ fn reason(halt: &Halt) -> &'static str {
         Halt::Unsupported(_) => "unsupported",
         Halt::Unmodelled(_) => "unmodelled",
         Halt::Outside(_) => "outside",
+        Halt::Exited(_) => "exited",
         Halt::Segment => "segment",
-        Halt::Memory => "memory",
+        Halt::Repeats(_) => "repeats",
+        Halt::Exception(_) => "exception",
+        Halt::Memory(_) => "memory",
     }
 }
 
@@ -139,9 +151,17 @@ fn push_emulation_json(text: &mut String, runs: &[EmulatedRun]) {
             reason(&run.halt)
         );
         push_string(text, &outcome(run));
-        text.push('}');
+        push_trail(text, &run.trail);
     }
     text.push(']');
+}
+
+fn push_trail(text: &mut String, trail: &[u64]) {
+    let addresses: Vec<String> = trail
+        .iter()
+        .map(|address| format!("\"{address:#x}\""))
+        .collect();
+    let _ = write!(text, ",\"last\":[{}]}}", addresses.join(","));
 }
 
 fn push_line(text: &mut String, key: &str, value: &str, colored: bool) {

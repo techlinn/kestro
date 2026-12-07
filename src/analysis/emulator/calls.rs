@@ -1,12 +1,24 @@
 use iced_x86::Register;
 
 use crate::analysis::emulator::Halt;
+use crate::analysis::emulator::apis::{Cleanup, Returns, exports, lookup, module_key};
 use crate::analysis::emulator::machine::{Machine, mask};
+use crate::analysis::emulator::models::{Outcome, model};
+use crate::analysis::emulator::process::{Module, environment, module_image};
+use crate::analysis::hashing::FastMap;
 use crate::loader::bare_import;
-use crate::loader::{Bitness, Program};
+use crate::loader::{Bitness, FileFormat, Program};
 
 const LONGEST_NAME: u64 = 256;
 const TOKEN_STEP: u64 = 0x10;
+const MODULE_SPAN: u64 = 0x10_0000;
+const MOST_MODULES: usize = 15;
+const ENVIRONMENT: u64 = 0x4000;
+const SYSTEM_MODULES: [&str; 3] = ["ntdll.dll", "kernel32.dll", "kernelbase.dll"];
+const SCRATCH: u64 = 0x10_0000;
+const PROCESS_ATTACH: u64 = 1;
+const TOKEN_SPAN: u64 = 0x10_0000;
+const SCRATCH_CELL: u64 = 0x1000;
 
 fn token_bases(mode: Bitness) -> (u64, u64) {
     match mode {
@@ -15,12 +27,20 @@ fn token_bases(mode: Bitness) -> (u64, u64) {
     }
 }
 
-fn short_name(name: &str) -> &str {
-    bare_import(name)
-}
-
 pub(crate) struct ModelledCalls<'p> {
     imports: Vec<(u64, &'p str)>,
+    windows: bool,
+    image: (u64, u64),
+}
+
+impl ModelledCalls<'_> {
+    pub(super) fn entry_arguments(&self) -> Vec<u64> {
+        if self.windows {
+            vec![self.image.0, PROCESS_ATTACH, 0]
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 impl<'p> ModelledCalls<'p> {
@@ -30,14 +50,25 @@ impl<'p> ModelledCalls<'p> {
             .iter()
             .map(|import| (import.slot, import.name.as_str()))
             .collect();
-        ModelledCalls { imports }
+        let base = program.image.base;
+        ModelledCalls {
+            imports,
+            windows: program.format == FileFormat::Pe,
+            image: (base, program.image.mapped_end().saturating_sub(base)),
+        }
     }
 }
 
 pub(super) struct Loader {
     mode: Bitness,
-    modules: Vec<String>,
-    pub(super) procedures: Vec<String>,
+    modules: Vec<Module>,
+    procedures: Vec<String>,
+    index: FastMap<String, usize>,
+    pub(super) image_base: u64,
+    pub(super) ticks: u64,
+    pub(super) slots: FastMap<u64, u64>,
+    pub(super) threads: Vec<(u64, u64)>,
+    scratch: Option<u64>,
 }
 
 impl Loader {
@@ -46,38 +77,128 @@ impl Loader {
             mode: machine.mode,
             modules: Vec::new(),
             procedures: Vec::new(),
+            index: FastMap::default(),
+            image_base: calls.image.0,
+            ticks: 0x0001_0000,
+            slots: FastMap::default(),
+            threads: Vec::new(),
+            scratch: None,
         };
+        let tokens = token_bases(loader.mode).1;
+        for page in (tokens..tokens + TOKEN_SPAN).step_by(0x1000) {
+            machine.memory.fresh.insert(page);
+        }
         let word = machine.word();
         for &(slot, name) in &calls.imports {
             let token = loader.procedure_token(name);
             machine.memory.write(slot, word, token, slot)?;
         }
+        if calls.windows {
+            loader.windows_process(machine, calls.image)?;
+            loader.runtime_data(machine, &calls.imports)?;
+        }
         Some(loader)
     }
 
-    fn procedure_token(&mut self, name: &str) -> u64 {
-        let index = self
-            .procedures
-            .iter()
-            .position(|known| known == name)
-            .unwrap_or_else(|| {
-                self.procedures.push(name.to_string());
-                self.procedures.len() - 1
-            });
+    fn runtime_data(&mut self, machine: &mut Machine<'_>, imports: &[(u64, &str)]) -> Option<()> {
+        let word = machine.word();
+        let block = machine.memory.allocate(0x1000)?;
+        machine.memory.place(block, b"program.exe\0")?;
+        let wide: Vec<u8> = "program.exe\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        machine.memory.place(block + 0x40, &wide)?;
+        let ip = machine.ip;
+        machine.memory.write(block + 0x80, word, block, ip)?;
+        machine.memory.write(block + 0xa0, word, block + 0x40, ip)?;
+        for &(_, name) in imports {
+            let value = match bare_import(name) {
+                "_acmdln" => block,
+                "_wcmdln" => block + 0x40,
+                "__argc" => 1,
+                "__argv" => block + 0x80,
+                "__wargv" => block + 0xa0,
+                "_environ" | "_wenviron" | "__initenv" | "__winitenv" => block + 0xc0,
+                _ => continue,
+            };
+            let token = self.procedure_token(name);
+            machine.memory.write(token, word, value, ip)?;
+        }
+        Some(())
+    }
+
+    fn windows_process(&mut self, machine: &mut Machine<'_>, image: (u64, u64)) -> Option<()> {
+        for name in SYSTEM_MODULES {
+            self.module_token(machine, name)?;
+        }
+        let mut listed = vec![Module {
+            name: "program.exe".to_string(),
+            base: image.0,
+            size: image.1,
+        }];
+        listed.extend(self.modules.iter().map(|module| Module {
+            name: module.name.clone(),
+            base: module.base,
+            size: module.size,
+        }));
+        let at = machine.memory.allocate(ENVIRONMENT)?;
+        machine.thread_block = Some(environment(machine, &listed, at)?);
+        Some(())
+    }
+
+    pub(super) fn procedure_token(&mut self, name: &str) -> u64 {
+        let index = if let Some(&index) = self.index.get(name) {
+            index
+        } else {
+            self.procedures.push(name.to_string());
+            self.index
+                .insert(name.to_string(), self.procedures.len() - 1);
+            self.procedures.len() - 1
+        };
         token_bases(self.mode).1 + u64::try_from(index).unwrap_or(0) * TOKEN_STEP
     }
 
-    fn module_token(&mut self, name: &str) -> u64 {
-        let name = name.to_ascii_lowercase();
-        let index = self
+    pub(super) fn module_token(&mut self, machine: &mut Machine<'_>, name: &str) -> Option<u64> {
+        let key = module_key(name);
+        if let Some(module) = self
             .modules
             .iter()
-            .position(|known| *known == name)
-            .unwrap_or_else(|| {
-                self.modules.push(name);
-                self.modules.len() - 1
-            });
-        token_bases(self.mode).0 + u64::try_from(index).unwrap_or(0) * 0x1_0000
+            .find(|module| module_key(&module.name) == key)
+        {
+            return Some(module.base);
+        }
+        if self.modules.len() >= MOST_MODULES {
+            return None;
+        }
+        let index = u64::try_from(self.modules.len()).ok()?;
+        let mut module = Module {
+            name: format!("{key}.dll"),
+            base: token_bases(self.mode).0 + index * MODULE_SPAN,
+            size: 0,
+        };
+        let names = exports(&key);
+        let targets: Vec<u64> = names
+            .iter()
+            .map(|export| self.procedure_token(&format!("{key}.dll!{export}")))
+            .collect();
+        let image = module_image(self.mode, &module, &names, &targets);
+        machine.memory.place(module.base, &image)?;
+        module.size = u64::try_from(image.len()).ok()?;
+        self.modules.push(module);
+        Some(self.modules.last()?.base)
+    }
+
+    fn scratch_cell(&mut self, machine: &mut Machine<'_>, token: u64) -> Option<u64> {
+        let base = if let Some(base) = self.scratch {
+            base
+        } else {
+            let base = machine.memory.allocate(SCRATCH)?;
+            self.scratch = Some(base);
+            base
+        };
+        let cell = (token / TOKEN_STEP) % (SCRATCH / SCRATCH_CELL);
+        Some(base + cell * SCRATCH_CELL)
     }
 
     pub(super) fn procedure(&self, token: u64) -> Option<&str> {
@@ -89,12 +210,11 @@ impl Loader {
         self.procedures.get(index).map(String::as_str)
     }
 
-    fn module_name(&self, token: u64) -> &str {
-        let offset = token.wrapping_sub(token_bases(self.mode).0) / 0x1_0000;
-        usize::try_from(offset)
-            .ok()
-            .and_then(|index| self.modules.get(index))
-            .map_or("?", String::as_str)
+    pub(super) fn module_name(&self, token: u64) -> &str {
+        self.modules
+            .iter()
+            .find(|module| (module.base..module.base + MODULE_SPAN).contains(&token))
+            .map_or("?", |module| module.name.as_str())
     }
 
     pub(super) fn call(&mut self, machine: &mut Machine<'_>, target: u64) -> Option<()> {
@@ -102,54 +222,34 @@ impl Loader {
             machine.halt = Some(Halt::Outside(target));
             return None;
         };
-        let name = short_name(&procedure).to_string();
         let back = machine.pop()?;
-        let Some((result, arguments)) = self.model(machine, &name) else {
-            machine.halt = Some(Halt::Unmodelled(procedure));
-            return None;
+        let api = lookup(&procedure);
+        let cleanup = match (machine.mode, api) {
+            (Bitness::Bits64, _) => Cleanup::Caller,
+            (Bitness::Bits32, Some(api)) => api.cleanup,
+            (Bitness::Bits32, None) => {
+                machine.halt = Some(Halt::Unmodelled(procedure));
+                return None;
+            }
         };
-        if machine.mode == Bitness::Bits32 {
-            machine.registers[4] = machine.registers[4].wrapping_add(arguments * 4) & mask(32);
+        let result = match model(self, machine, bare_import(&procedure)) {
+            Some(Outcome::Value(value)) => value,
+            Some(Outcome::Exit) => {
+                machine.halt = Some(Halt::Exited(procedure));
+                return None;
+            }
+            None => match api.map(|api| api.returns) {
+                Some(Returns::Pointer) => self.scratch_cell(machine, target)?,
+                Some(Returns::Status | Returns::Nothing) => 0,
+                _ => 1,
+            },
+        };
+        if let Cleanup::Callee(bytes) = cleanup {
+            machine.registers[4] = machine.registers[4].wrapping_add(bytes) & mask(32);
         }
         machine.registers[0] = result;
         machine.ip = back;
         Some(())
-    }
-
-    fn model(&mut self, machine: &mut Machine<'_>, name: &str) -> Option<(u64, u64)> {
-        let wide = name.ends_with('W');
-        match name.trim_end_matches(['A', 'W']) {
-            "LoadLibrary" | "GetModuleHandle" => {
-                let module = text(machine, argument(machine, 0)?, wide)?;
-                Some((self.module_token(&module), 1))
-            }
-            "LoadLibraryEx" => {
-                let module = text(machine, argument(machine, 0)?, wide)?;
-                Some((self.module_token(&module), 3))
-            }
-            "GetProcAddress" => self.procedure_address(machine),
-            "VirtualProtect" => {
-                let old = argument(machine, 3)?;
-                if old != 0 {
-                    machine.memory.write(old, 4, 0x40, machine.ip)?;
-                }
-                Some((1, 4))
-            }
-            "VirtualAlloc" => Some((machine.memory.allocate(argument(machine, 1)?)?, 4)),
-            "VirtualFree" => Some((1, 3)),
-            _ => None,
-        }
-    }
-
-    fn procedure_address(&mut self, machine: &mut Machine<'_>) -> Option<(u64, u64)> {
-        let module = self.module_name(argument(machine, 0)?).to_string();
-        let pointer = argument(machine, 1)?;
-        let function = if pointer < 0x1_0000 {
-            format!("#{pointer}")
-        } else {
-            text(machine, pointer, false)?
-        };
-        Some((self.procedure_token(&format!("{module}!{function}")), 2))
     }
 }
 
@@ -169,19 +269,24 @@ pub(super) fn system_call(machine: &mut Machine<'_>) -> Option<()> {
     Some(())
 }
 
-fn argument(machine: &Machine<'_>, index: u64) -> Option<u64> {
+pub(super) fn argument(machine: &Machine<'_>, index: u64) -> Option<u64> {
     match machine.mode {
         Bitness::Bits32 => machine
             .memory
             .read(machine.registers[4].wrapping_add(index * 4), 4),
         Bitness::Bits64 => {
             let register = [Register::RCX, Register::RDX, Register::R8, Register::R9];
-            machine.get(*register.get(usize::try_from(index).ok()?)?)
+            match register.get(usize::try_from(index).ok()?) {
+                Some(&register) => machine.get(register),
+                None => machine
+                    .memory
+                    .read(machine.registers[4].wrapping_add(0x20 + (index - 4) * 8), 8),
+            }
         }
     }
 }
 
-fn text(machine: &Machine<'_>, address: u64, wide: bool) -> Option<String> {
+pub(super) fn text(machine: &Machine<'_>, address: u64, wide: bool) -> Option<String> {
     let step = if wide { 2 } else { 1 };
     let mut name = String::new();
     for index in 0..LONGEST_NAME {
