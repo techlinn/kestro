@@ -221,6 +221,33 @@ fn import_slots(program: &Program) -> Vec<(u64, usize)> {
 }
 
 impl<'a> Flow<'a> {
+    pub(in crate::analysis) fn release_walk_state(&mut self) {
+        self.tasks = Vec::new();
+        self.staged = Vec::new();
+        self.claimed = Vec::new();
+        self.trail = Vec::new();
+        self.trail_code = Vec::new();
+        self.resumes = Vec::new();
+        self.after_calls = FastMap::default();
+        self.call_frames = FastMap::default();
+        self.hoisted = Vec::new();
+        self.edge_facts = FastMap::default();
+        self.consumed_calls = BTreeSet::new();
+        self.run_journal = None;
+        self.pending_writes = Vec::new();
+        self.stack_bytes = BTreeMap::new();
+        self.code_pointers = Vec::new();
+        self.decoder_calls = Vec::new();
+        self.hash_compares = Vec::new();
+        self.odd_references = Vec::new();
+        self.calls.release_walk_state();
+    }
+
+    pub(in crate::analysis) fn release_ownership_state(&mut self) {
+        self.edges = Pairs::new(self.image);
+        self.called = FastSet::default();
+    }
+
     pub(in crate::analysis) fn code_writers(&self) -> &[u64] {
         &self.code_writers
     }

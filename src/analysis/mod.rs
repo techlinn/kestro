@@ -46,7 +46,9 @@ pub(super) struct Disassembly<'p> {
 
 pub(super) fn analyze(program: &Program, vendor: CpuVendor) -> Disassembly<'_> {
     let mut flow = walk_program(program, vendor);
+    flow.release_walk_state();
     flow.assign_owners();
+    flow.release_ownership_state();
 
     let names = Names::collect(program, &mut flow);
     let calls = emulator::ModelledCalls::new(program);

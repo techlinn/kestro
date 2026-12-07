@@ -162,6 +162,15 @@ impl CallReturns {
         }
     }
 
+    pub(super) fn release_walk_state(&mut self) {
+        self.waiting = Links::new();
+        self.dependents = Links::new();
+        self.linked = FastSet::default();
+        self.pending = Vec::new();
+        self.calls = Vec::new();
+        self.journal = None;
+    }
+
     pub(super) fn begin_journal(&mut self) {
         self.journal = Some(CallJournal {
             functions: self.functions.len(),

@@ -5,6 +5,7 @@ use crate::analysis::flow::jump_table::{Dispatch, enumerate_cases};
 use crate::analysis::flow::machine_state::{IndexBound, MachineState, Value};
 use crate::analysis::flow::{Flow, Note, Run, Source, Task};
 use crate::analysis::hashing::FastSet;
+use crate::analysis::pairs::Pairs;
 use crate::loader::Bitness;
 
 const MOST_ROUNDS: usize = 4;
@@ -137,10 +138,11 @@ impl Flow<'_> {
             }
             pending.sort_by_key(|table| table.jump);
             pending.dedup_by_key(|table| table.jump);
-            let mut by_target: Vec<(u64, u64)> =
-                self.edges.iter().map(|(from, to)| (to, from)).collect();
-            by_target.sort_unstable();
-            by_target.dedup();
+            let mut by_target = self.edges.empty_like();
+            for (from, to) in self.edges.iter() {
+                by_target.push(to, from);
+            }
+            by_target.settle();
             let resolved = pending
                 .iter()
                 .filter(|table| self.resolve_hoisted(table, &by_target))
@@ -152,7 +154,7 @@ impl Flow<'_> {
         }
     }
 
-    fn resolve_hoisted(&mut self, table: &HoistedTable, by_target: &[(u64, u64)]) -> bool {
+    fn resolve_hoisted(&mut self, table: &HoistedTable, by_target: &Pairs) -> bool {
         let Some(place) = Place::at(self.image, table.jump) else {
             return false;
         };
@@ -215,7 +217,7 @@ impl Flow<'_> {
         &mut self,
         table: &HoistedTable,
         index: usize,
-        by_target: &[(u64, u64)],
+        by_target: &Pairs,
     ) -> Option<u64> {
         let entry = self.calls.entry(table.owner)?;
         let mut stack = self.predecessors(table.jump, by_target, table.mode);
@@ -247,12 +249,10 @@ impl Flow<'_> {
         value
     }
 
-    fn predecessors(&mut self, address: u64, by_target: &[(u64, u64)], mode: Bitness) -> Vec<u64> {
-        let first = by_target.partition_point(|&(to, _)| to < address);
-        let mut found: Vec<u64> = by_target[first..]
-            .iter()
-            .take_while(|&&(to, _)| to == address)
-            .map(|&(_, from)| from)
+    fn predecessors(&mut self, address: u64, by_target: &Pairs, mode: Bitness) -> Vec<u64> {
+        let mut found: Vec<u64> = by_target
+            .with_first(address)
+            .map(|(_, from)| from)
             .collect();
         for back in 1..=LONGEST_INSTRUCTION {
             let before = address.wrapping_sub(back);

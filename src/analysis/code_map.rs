@@ -165,11 +165,15 @@ pub(super) struct PlaceBits(Vec<Vec<u64>>);
 
 impl PlaceBits {
     pub(super) fn has(&self, place: Place) -> bool {
-        self.0[place.span][place.offset / 64] >> (place.offset % 64) & 1 == 1
+        self.0[place.span]
+            .get(place.offset / 64)
+            .is_some_and(|word| word >> (place.offset % 64) & 1 == 1)
     }
 
     pub(super) fn insert(&mut self, place: Place) -> bool {
-        let word = &mut self.0[place.span][place.offset / 64];
+        let Some(word) = self.0[place.span].get_mut(place.offset / 64) else {
+            return false;
+        };
         let bit = 1 << (place.offset % 64);
         let fresh = *word & bit == 0;
         *word |= bit;
@@ -274,7 +278,13 @@ impl CodeMap {
         PlaceBits(
             self.spans
                 .iter()
-                .map(|span| vec![0; span.len.div_ceil(64)])
+                .map(|span| {
+                    if span.pages.iter().any(Option::is_some) {
+                        vec![0; span.len.div_ceil(64)]
+                    } else {
+                        Vec::new()
+                    }
+                })
                 .collect(),
         )
     }
