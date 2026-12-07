@@ -3,12 +3,12 @@ use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 use crate::analysis::emulator::execute::Flow;
 use crate::analysis::emulator::machine::Machine;
 
-fn lane(register: Register) -> Option<usize> {
+pub(super) fn lane(register: Register) -> Option<usize> {
     let index = (register as usize).checked_sub(Register::XMM0 as usize)?;
     (index < 16).then_some(index)
 }
 
-fn read(
+pub(super) fn read(
     machine: &Machine<'_>,
     instruction: &Instruction,
     operand: u32,
@@ -36,7 +36,7 @@ fn read(
     }
 }
 
-fn write(
+pub(super) fn write(
     machine: &mut Machine<'_>,
     instruction: &Instruction,
     value: u128,

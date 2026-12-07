@@ -3,6 +3,7 @@ use iced_x86::{Instruction, Mnemonic, Register};
 use crate::analysis::emulator::exceptions::{DIVIDE_BY_ZERO, INTEGER_OVERFLOW};
 use crate::analysis::emulator::execute::Flow;
 use crate::analysis::emulator::machine::{CARRY, Machine, OVERFLOW, PARITY, SIGN, ZERO, mask};
+use crate::analysis::emulator::packed::{handles as packed_handles, packed};
 use crate::analysis::emulator::vector::{handles as vector_handles, vector};
 
 const AUXILIARY: u16 = 0x10;
@@ -286,12 +287,22 @@ fn conversions(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<F
     Some(Flow::Next)
 }
 
+fn swapped_move(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flow> {
+    let bits = Machine::operand_bits(instruction, 0);
+    let value = machine.read(instruction, 1)?.swap_bytes() >> (64 - bits);
+    machine.write(instruction, 0, value)?;
+    Some(Flow::Next)
+}
+
 fn processor(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flow> {
     match instruction.mnemonic() {
-        Mnemonic::Rdtsc => {
+        Mnemonic::Rdtsc | Mnemonic::Rdtscp => {
             machine.cycles += CYCLE_STEP;
             machine.set(Register::EAX, machine.cycles & mask(32))?;
             machine.set(Register::EDX, machine.cycles >> 32)?;
+            if instruction.mnemonic() == Mnemonic::Rdtscp {
+                machine.set(Register::ECX, 0)?;
+            }
         }
         Mnemonic::Stmxcsr => machine.write(instruction, 0, MXCSR)?,
         Mnemonic::Xgetbv => {
@@ -375,11 +386,17 @@ pub(super) fn handles(mnemonic: Mnemonic) -> bool {
             | Mnemonic::Cwd
             | Mnemonic::Xlatb
             | Mnemonic::Rdtsc
+            | Mnemonic::Rdtscp
+            | Mnemonic::Movbe
             | Mnemonic::Cpuid
             | Mnemonic::Xgetbv
             | Mnemonic::Stmxcsr
     );
-    arithmetic || quiet(mnemonic) || flag_move(mnemonic) || vector_handles(mnemonic)
+    arithmetic
+        || quiet(mnemonic)
+        || flag_move(mnemonic)
+        || vector_handles(mnemonic)
+        || packed_handles(mnemonic)
 }
 
 pub(super) fn extended(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flow> {
@@ -396,10 +413,14 @@ pub(super) fn extended(machine: &mut Machine<'_>, instruction: &Instruction) -> 
         }
         Mnemonic::Xadd | Mnemonic::Cmpxchg => exchange(machine, instruction),
         Mnemonic::Cbw | Mnemonic::Cwd | Mnemonic::Xlatb => conversions(machine, instruction),
-        Mnemonic::Rdtsc | Mnemonic::Cpuid | Mnemonic::Xgetbv | Mnemonic::Stmxcsr => {
-            processor(machine, instruction)
-        }
+        Mnemonic::Rdtsc
+        | Mnemonic::Rdtscp
+        | Mnemonic::Cpuid
+        | Mnemonic::Xgetbv
+        | Mnemonic::Stmxcsr => processor(machine, instruction),
+        Mnemonic::Movbe => swapped_move(machine, instruction),
         mnemonic if quiet(mnemonic) => Some(Flow::Next),
+        mnemonic if packed_handles(mnemonic) => packed(machine, instruction),
         mnemonic if flag_move(mnemonic) => flag_moves(machine, instruction),
         _ => vector(machine, instruction),
     }

@@ -2,6 +2,7 @@ use iced_x86::{ConditionCode, Instruction, OpKind, Register};
 
 use crate::analysis::emulator::Halt;
 use crate::analysis::emulator::memory::{Memory, stack_top};
+use crate::analysis::emulator::x87::Fpu;
 use crate::loader::{Bitness, Image};
 
 pub(super) const CARRY: u16 = 0x1;
@@ -39,6 +40,7 @@ pub(super) struct Machine<'a> {
     pub(super) backwards: bool,
     pub(super) ip: u64,
     pub(super) x87_ip: u64,
+    pub(super) fpu: Fpu,
     pub(super) memory: Memory<'a>,
     pub(super) halt: Option<Halt>,
     pub(super) thread_block: Option<u64>,
@@ -58,6 +60,7 @@ impl<'a> Machine<'a> {
             backwards: false,
             ip: start,
             x87_ip: 0,
+            fpu: Fpu::thread(),
             memory: Memory::new(image, mode),
             halt: None,
             thread_block: None,

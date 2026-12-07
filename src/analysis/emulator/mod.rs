@@ -7,8 +7,10 @@ mod handler;
 mod machine;
 mod memory;
 mod models;
+mod packed;
 mod process;
 mod vector;
+mod x87;
 
 use std::collections::BTreeSet;
 
@@ -41,6 +43,7 @@ pub(crate) enum Halt {
     Undecodable,
     Unsupported(String),
     Unmodelled(String),
+    Floating(String),
     Outside(u64),
     Exited(String),
     Segment,

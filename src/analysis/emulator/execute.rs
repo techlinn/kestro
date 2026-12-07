@@ -4,10 +4,10 @@ use crate::analysis::emulator::Halt;
 use crate::analysis::emulator::exceptions::{BREAKPOINT, ILLEGAL_INSTRUCTION, SINGLE_STEP};
 use crate::analysis::emulator::extended::{extended, handles};
 use crate::analysis::emulator::machine::{CARRY, Machine, OVERFLOW, mask};
+use crate::analysis::emulator::x87;
 
 const MOST_ROUNDS: u64 = 0x100_0000;
 const FAST_FAIL: u8 = 0x29;
-const CONTROL_WORD: u64 = 0x027f;
 
 pub(super) enum Flow {
     Next,
@@ -483,15 +483,21 @@ fn store_environment(machine: &mut Machine<'_>, instruction: &Instruction) -> Op
 }
 
 fn x87(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flow> {
-    match instruction.mnemonic() {
-        Mnemonic::Fnstenv | Mnemonic::Fstenv => store_environment(machine, instruction)?,
-        Mnemonic::Fnstcw | Mnemonic::Fstcw => {
-            machine.write(instruction, 0, CONTROL_WORD)?;
+    let mnemonic = instruction.mnemonic();
+    if matches!(mnemonic, Mnemonic::Fnstenv | Mnemonic::Fstenv) {
+        store_environment(machine, instruction)?;
+        return Some(Flow::Next);
+    }
+    if !x87::is_control(mnemonic) {
+        machine.x87_ip = instruction.ip();
+    }
+    if x87::step(machine, instruction).is_none() {
+        if x87::reaches_out(instruction) {
+            let name = format!("{mnemonic:?}").to_lowercase();
+            machine.halt = Some(Halt::Floating(name));
+            return None;
         }
-        Mnemonic::Fnstsw | Mnemonic::Fstsw => {
-            machine.write(instruction, 0, 0)?;
-        }
-        _ => machine.x87_ip = instruction.ip(),
+        machine.fpu.forget();
     }
     Some(Flow::Next)
 }

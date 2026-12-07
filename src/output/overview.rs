@@ -105,6 +105,11 @@ fn outcome(run: &EmulatedRun) -> String {
         Halt::Undecodable => format!("stopped at {at:#x}: no valid instruction there"),
         Halt::Unsupported(mnemonic) => format!("stopped at {at:#x}: {mnemonic} is not emulated"),
         Halt::Unmodelled(name) => format!("stopped at {at:#x}: {name} is not modelled"),
+        Halt::Floating(mnemonic) => {
+            format!(
+                "stopped at {at:#x}: {mnemonic} needs an x87 value the emulator could not work out"
+            )
+        }
         Halt::Outside(target) => {
             format!("stopped at {at:#x}: jumps to {target:#x}, outside known code")
         }
@@ -129,6 +134,7 @@ fn reason(halt: &Halt) -> &'static str {
         Halt::Undecodable => "undecodable",
         Halt::Unsupported(_) => "unsupported",
         Halt::Unmodelled(_) => "unmodelled",
+        Halt::Floating(_) => "floating",
         Halt::Outside(_) => "outside",
         Halt::Exited(_) => "exited",
         Halt::Segment => "segment",
