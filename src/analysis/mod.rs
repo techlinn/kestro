@@ -20,7 +20,7 @@ mod xrefs;
 use crate::analysis::emulator::Emulation;
 use crate::analysis::flow::Flow;
 use crate::analysis::names::Names;
-use crate::loader::Program;
+use crate::loader::{Origin, Program};
 
 pub(crate) use code_map::Evidence;
 pub(crate) use decoder::CpuVendor;
@@ -50,7 +50,7 @@ pub(super) fn analyze(program: &Program, vendor: CpuVendor) -> Disassembly<'_> {
 
     let names = Names::collect(program, &mut flow);
     let calls = emulator::ModelledCalls::new(program);
-    let emulation = if program.il_only {
+    let emulation = if program.il_only || program.origin == Origin::Unpacked {
         Emulation::default()
     } else {
         emulated_layers(program, &flow, &calls)
@@ -63,6 +63,17 @@ pub(super) fn analyze(program: &Program, vendor: CpuVendor) -> Disassembly<'_> {
         layers: emulation.layers,
         runs: emulation.runs,
     }
+}
+
+fn layer_program(layer: &Layer) -> Option<Program> {
+    crate::loader::load_code(
+        layer.bytes.clone(),
+        layer.mode,
+        layer.start,
+        (&layer.entries, &layer.executed),
+        &layer.cells,
+    )
+    .ok()
 }
 
 fn emulated_layers(
@@ -108,6 +119,19 @@ impl<'p> Disassembly<'p> {
 
     pub(super) fn layers(&self) -> &[Layer] {
         &self.layers
+    }
+
+    pub(crate) fn each_layer<E>(
+        &self,
+        mut visit: impl FnMut(usize, &Layer, Option<&Disassembly<'_>>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        for (number, layer) in self.layers.iter().enumerate() {
+            match layer_program(layer) {
+                Some(program) => visit(number, layer, Some(&analyze(&program, self.vendor)))?,
+                None => visit(number, layer, None)?,
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn emulated_runs(&self) -> &[EmulatedRun] {

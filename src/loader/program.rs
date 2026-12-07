@@ -10,6 +10,12 @@ pub(crate) enum FileFormat {
     Raw,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    File,
+    Unpacked,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) enum RootKind {
     Entry,
@@ -100,6 +106,7 @@ pub(crate) struct Program {
     pub(crate) attached: Vec<(u64, u64)>,
     pub(crate) relocatable: bool,
     pub(crate) il_only: bool,
+    pub(crate) origin: Origin,
     pub(crate) user_mode: bool,
     pub(crate) overview: Option<Overview>,
 }
@@ -120,6 +127,7 @@ impl Program {
             attached: Vec::new(),
             relocatable: false,
             il_only: false,
+            origin: Origin::File,
             user_mode: false,
             overview: None,
         }

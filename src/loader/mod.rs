@@ -21,7 +21,9 @@ use std::path::Path;
 pub(crate) use demangle::{may_be_mangled, shown_name};
 pub(crate) use image::{Bitness, Image, Region};
 pub(crate) use overview::{LayoutRow, Overview, counted_noun};
-pub(crate) use program::{FileFormat, Program, RANK_GENERATED, Root, RootKind, bare_import};
+pub(crate) use program::{
+    FileFormat, Origin, Program, RANK_GENERATED, Root, RootKind, bare_import,
+};
 pub(crate) use strings::{header_string, narrow_text, string_at, whole_string};
 
 #[derive(Clone, Copy)]
@@ -58,6 +60,34 @@ pub(super) fn load_bytes(
     };
     gopclntab::read(&mut program);
     rtti::read(&mut program);
+    program.image.drop_unmapped_bytes();
+    program.image.index_pages();
+    program.finish();
+    Ok(program)
+}
+
+pub(crate) fn load_code(
+    code: Vec<u8>,
+    bitness: Bitness,
+    base: u64,
+    (entries, executed): (&[u64], &[u64]),
+    cells: &[(u64, String)],
+) -> Result<Program, String> {
+    let mut program = raw::read_named(code, (bitness, base), false, "unpacked")?;
+    for &entry in entries {
+        program.add_root(entry, RootKind::Entry);
+    }
+    for &address in executed {
+        program.add_root(address, RootKind::ResumeTarget);
+    }
+    program
+        .imports
+        .extend(cells.iter().map(|(slot, name)| program::Import {
+            slot: *slot,
+            name: name.clone(),
+        }));
+    program.origin = Origin::Unpacked;
+    program.user_mode = true;
     program.image.drop_unmapped_bytes();
     program.image.index_pages();
     program.finish();

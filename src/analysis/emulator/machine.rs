@@ -46,6 +46,7 @@ pub(super) struct Machine<'a> {
     pub(super) vectors: [u128; 16],
     pub(super) raised: Option<u64>,
     pub(super) dispatching: Option<u64>,
+    pub(super) entries: std::collections::BTreeSet<u64>,
 }
 
 impl<'a> Machine<'a> {
@@ -64,6 +65,7 @@ impl<'a> Machine<'a> {
             vectors: [0; 16],
             raised: None,
             dispatching: None,
+            entries: std::collections::BTreeSet::new(),
         };
         machine.registers[4] = stack_top(mode);
         machine.push(back)?;

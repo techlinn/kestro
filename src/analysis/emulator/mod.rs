@@ -25,12 +25,12 @@ pub(crate) use handler::{HandlerKind, api_names, decoded_string, handler_resume,
 
 const BUDGET: u64 = 20_000_000;
 const STARTUP_BUDGET: u64 = 2_000_000;
-const LAYER_GAP: u64 = 64;
-const LONGEST_INSTRUCTION: u64 = 15;
 const MOST_WALKED: usize = 500_000;
 const HELPER_BUDGET: u64 = 64;
 const LONGEST_SKIP: u64 = 256;
 const TRAIL: usize = 32;
+const LONGEST_INSTRUCTION: u64 = 15;
+const PAGE: u64 = 0x1000;
 const NULL_PAGE: u64 = 0x1_0000;
 const TRAIL_LEN: u64 = 32;
 
@@ -67,6 +67,9 @@ pub(crate) struct Layer {
     pub(crate) start: u64,
     pub(crate) bytes: Vec<u8>,
     pub(crate) starts: Vec<u64>,
+    pub(crate) entries: Vec<u64>,
+    pub(crate) executed: Vec<u64>,
+    pub(crate) cells: Vec<(u64, String)>,
     pub(crate) names: Vec<(u64, String)>,
     pub(crate) writer: u64,
     pub(crate) mode: Bitness,
@@ -133,7 +136,7 @@ pub(crate) fn emulate(image: &Image, starts: &[u64], calls: &ModelledCalls<'_>) 
     }
     let walked = walk(&machine, &executed);
     Emulation {
-        layers: layers(&machine, &loader, &walked),
+        layers: layers(&machine, &loader, &walked, &executed),
         runs,
     }
 }
@@ -238,7 +241,8 @@ fn step(
         machine.halt = Some(Halt::Undecodable);
         return None;
     };
-    if rewritten(machine, machine.ip).is_some() {
+    let inside = rewritten(machine, machine.ip).is_some();
+    if inside {
         executed.insert(machine.ip);
     }
     let segment = matches!(instruction.memory_segment(), Register::FS | Register::GS);
@@ -251,6 +255,7 @@ fn step(
         }
         None => return exception(machine, segment),
     };
+    let calls = matches!(flow, Flow::Call(_));
     match flow {
         Flow::Next => machine.ip = next,
         Flow::Jump(target) if loader.procedure(target).is_some() => loader.call(machine, target)?,
@@ -266,6 +271,10 @@ fn step(
                 loader.call(machine, target)?;
             }
         }
+    }
+    let entering = machine.ip != next && (calls || !inside);
+    if entering && rewritten(machine, machine.ip).is_some() {
+        machine.entries.insert(machine.ip);
     }
     Some(())
 }
@@ -328,22 +337,62 @@ fn walk(machine: &Machine<'_>, executed: &BTreeSet<u64>) -> BTreeSet<u64> {
     seen
 }
 
-fn grouped(walked: &BTreeSet<u64>) -> Vec<Vec<u64>> {
-    let mut groups: Vec<Vec<u64>> = Vec::new();
-    for &address in walked {
-        let near = groups
-            .last()
-            .and_then(|group| group.last())
-            .is_some_and(|&last| address - last <= LAYER_GAP);
-        match groups.last_mut() {
-            Some(group) if near => group.push(address),
-            _ => groups.push(vec![address]),
-        }
-    }
-    groups
+fn changed(machine: &Machine<'_>, address: u64) -> bool {
+    let original = machine
+        .memory
+        .image()
+        .bytes_at(address, 1)
+        .map_or(0, |bytes| bytes[0]);
+    machine
+        .memory
+        .byte(address)
+        .is_some_and(|byte| byte != original)
 }
 
-fn called_name(machine: &Machine<'_>, loader: &Loader, address: u64) -> Option<String> {
+fn dirty_span(machine: &Machine<'_>, address: u64) -> (u64, u64) {
+    let mut first = address & !(PAGE - 1);
+    while first >= PAGE && machine.memory.is_dirty(first - PAGE) {
+        first -= PAGE;
+    }
+    let mut end = (address & !(PAGE - 1)) + PAGE;
+    while machine.memory.is_dirty(end) {
+        end += PAGE;
+    }
+    (first, end)
+}
+
+fn trimmed(machine: &Machine<'_>, (first, end): (u64, u64), floor: u64) -> Option<(u64, u64)> {
+    let counts = |&address: &u64| address >= floor && changed(machine, address);
+    let low = (first..end).find(counts)?;
+    let high = (first..end).rev().find(counts)?;
+    Some((low, high + 1))
+}
+
+fn written_regions(machine: &Machine<'_>, executed: &BTreeSet<u64>) -> Vec<(u64, u64)> {
+    let image = machine.memory.image();
+    let headers_end = image
+        .regions()
+        .iter()
+        .filter(|region| region.start == image.base && !region.code)
+        .map(|region| region.end)
+        .max();
+    let mut regions: Vec<(u64, u64)> = Vec::new();
+    for &address in executed {
+        if regions.last().is_some_and(|&(_, end)| address < end) {
+            continue;
+        }
+        let floor = headers_end.filter(|&end| address >= end).unwrap_or(0);
+        let span = dirty_span(machine, address);
+        let (low, high) = trimmed(machine, span, floor).unwrap_or((address, address + 1));
+        let ran: Vec<u64> = executed.range(span.0..span.1).copied().collect();
+        let first_run = ran.first().copied().unwrap_or(address);
+        let last_run = ran.last().copied().unwrap_or(address);
+        regions.push((low.min(first_run), high.max(last_run + LONGEST_INSTRUCTION)));
+    }
+    regions
+}
+
+fn called_cell(machine: &Machine<'_>, loader: &Loader, address: u64) -> Option<(u64, String)> {
     let (instruction, _) = decode_at(machine, address)?;
     let transfer = matches!(instruction.mnemonic(), Mnemonic::Call | Mnemonic::Jmp);
     let fixed = instruction.op0_kind() == OpKind::Memory
@@ -355,27 +404,42 @@ fn called_name(machine: &Machine<'_>, loader: &Loader, address: u64) -> Option<S
     }
     let slot = instruction.memory_displacement64();
     let token = machine.memory.read(slot, machine.word())?;
-    loader.procedure(token).map(str::to_string)
+    loader.procedure(token).map(|name| (slot, name.to_string()))
 }
 
-fn layers(machine: &Machine<'_>, loader: &Loader, walked: &BTreeSet<u64>) -> Vec<Layer> {
-    grouped(walked)
+fn layers(
+    machine: &Machine<'_>,
+    loader: &Loader,
+    walked: &BTreeSet<u64>,
+    executed: &BTreeSet<u64>,
+) -> Vec<Layer> {
+    written_regions(machine, executed)
         .into_iter()
-        .filter_map(|starts| {
-            let start = *starts.first()?;
-            let end = starts.last()? + LONGEST_INSTRUCTION;
+        .filter_map(|(start, end)| {
+            let starts: Vec<u64> = walked.range(start..end).copied().collect();
             let bytes = (start..end)
                 .map_while(|address| machine.memory.byte(address))
                 .collect();
             let writer = *machine.memory.dirty.get(&(start & !0xfff))?;
-            let names = starts
+            let called: Vec<(u64, (u64, String))> = starts
                 .iter()
-                .filter_map(|&at| Some((at, called_name(machine, loader, at)?)))
+                .filter_map(|&at| Some((at, called_cell(machine, loader, at)?)))
                 .collect();
+            let names = called
+                .iter()
+                .map(|(at, (_, name))| (*at, name.clone()))
+                .collect();
+            let mut cells: Vec<(u64, String)> = called.into_iter().map(|(_, cell)| cell).collect();
+            cells.sort_unstable();
+            cells.dedup();
+            let entries = machine.entries.range(start..end).copied().collect();
             Some(Layer {
                 start,
                 bytes,
                 starts,
+                entries,
+                executed: executed.range(start..end).copied().collect(),
+                cells,
                 names,
                 writer,
                 mode: machine.mode,

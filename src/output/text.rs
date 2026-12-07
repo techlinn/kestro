@@ -4,7 +4,8 @@ use std::io::{self, Write};
 use iced_x86::{Formatter, GasFormatter, IntelFormatter};
 
 use crate::analysis::{
-    Disassembly, Line, LineKind, Note, ReferenceIndex, Selection, SystemTable, linux_system_call,
+    Disassembly, Layer, Line, LineKind, Note, ReferenceIndex, Selection, SystemTable,
+    linux_system_call,
 };
 use crate::loader::whole_string;
 use crate::output::parts::write_parts;
@@ -53,6 +54,19 @@ pub(super) fn write_text(
     style: TextStyle,
     out: &mut dyn Write,
 ) -> io::Result<()> {
+    write_listing(disassembly, selection, style, out)?;
+    if matches!(selection, Selection::Everything) {
+        write_layers(disassembly, style, out)?;
+    }
+    Ok(())
+}
+
+fn write_listing(
+    disassembly: &Disassembly<'_>,
+    selection: Selection,
+    style: TextStyle,
+    out: &mut dyn Write,
+) -> io::Result<()> {
     let digits = format!("{:x}", disassembly.program().image.mapped_end())
         .len()
         .max(8);
@@ -77,38 +91,43 @@ pub(super) fn write_text(
             writer.write_line(line, formatter.as_mut());
             text.push('\n');
         });
-    })?;
-    if matches!(selection, Selection::Everything) {
-        write_layers(disassembly, style, digits, out)?;
-    }
-    Ok(())
+    })
 }
 
 fn write_layers(
     disassembly: &Disassembly<'_>,
     style: TextStyle,
-    digits: usize,
     out: &mut dyn Write,
 ) -> io::Result<()> {
-    let mut formatter = instruction_formatter(style.syntax);
-    for (number, layer) in disassembly.layers().iter().enumerate() {
-        let mut text = format!(
+    disassembly.each_layer(|number, layer, analysed| {
+        let header = format!(
             "\nlayer {} at 0x{:x}, written by 0x{:x}\n",
             number + 1,
             layer.start,
             layer.writer
         );
-        for instruction in layer.starts.iter().filter_map(|&at| layer.instruction(at)) {
-            let mut code = String::new();
-            formatter.format(&instruction, &mut code);
-            let name = layer
-                .name(instruction.ip())
-                .map_or(String::new(), |name| format!("  ; {name}"));
-            let _ = writeln!(text, "  {:0digits$x}  {code}{name}", instruction.ip());
+        out.write_all(header.as_bytes())?;
+        match analysed {
+            Some(layer_disassembly) => {
+                write_listing(layer_disassembly, Selection::Everything, style, out)
+            }
+            None => write_walked(layer, style, out),
         }
-        out.write_all(text.as_bytes())?;
+    })
+}
+
+fn write_walked(layer: &Layer, style: TextStyle, out: &mut dyn Write) -> io::Result<()> {
+    let mut formatter = instruction_formatter(style.syntax);
+    let mut text = String::new();
+    for instruction in layer.starts.iter().filter_map(|&at| layer.instruction(at)) {
+        let mut code = String::new();
+        formatter.format(&instruction, &mut code);
+        let name = layer
+            .name(instruction.ip())
+            .map_or(String::new(), |name| format!("  ; {name}"));
+        let _ = writeln!(text, "  {:08x}  {code}{name}", instruction.ip());
     }
-    Ok(())
+    out.write_all(text.as_bytes())
 }
 
 struct LineWriter<'w, 'd> {

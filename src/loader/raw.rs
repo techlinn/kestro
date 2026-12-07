@@ -8,6 +8,18 @@ pub(super) fn read_raw(
     base: u64,
     describe: bool,
 ) -> Result<Program, String> {
+    let mut program = read_named(file, (bitness, base), describe, "raw")?;
+    program.entry = Some(base);
+    program.add_root(base, RootKind::Entry);
+    Ok(program)
+}
+
+pub(super) fn read_named(
+    file: Vec<u8>,
+    (bitness, base): (Bitness, u64),
+    describe: bool,
+    name: &str,
+) -> Result<Program, String> {
     let len = file.len();
     let end = base
         .checked_add(len as u64)
@@ -22,15 +34,13 @@ pub(super) fn read_raw(
     image.add_region(Region {
         start: base,
         end,
-        name: "raw".to_string(),
+        name: name.to_string(),
         executable: true,
         code: true,
         writable: true,
     });
 
     let mut program = Program::new(FileFormat::Raw, image);
-    program.entry = Some(base);
-    program.add_root(base, RootKind::Entry);
     if describe {
         program.overview = Some(raw_overview(&program, base, end));
     }
