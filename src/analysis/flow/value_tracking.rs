@@ -367,6 +367,12 @@ pub(super) fn track(
         }
         Mnemonic::Imul if instruction.op_count() >= 2 => track_multiply(state, memory, instruction),
         Mnemonic::Xchg => track_exchange(state, memory, instruction),
+        Mnemonic::Cbw
+        | Mnemonic::Cwde
+        | Mnemonic::Cdqe
+        | Mnemonic::Cwd
+        | Mnemonic::Cdq
+        | Mnemonic::Cqo => track_widen(state, instruction.mnemonic()),
         Mnemonic::Stc => carry_only(state, Some(true)),
         Mnemonic::Clc => carry_only(state, Some(false)),
         Mnemonic::Cmc => carry_only(state, state.carry().map(|carry| !carry)),
@@ -893,6 +899,35 @@ fn track_conditional(
             write_operand(state, instruction, joined_value(unchanged, moved))
         }
     }
+}
+
+fn track_widen(state: &mut MachineState, mnemonic: Mnemonic) -> Option<CellStore> {
+    let (source, target, bits) = match mnemonic {
+        Mnemonic::Cbw => (Register::AL, Register::AX, 8),
+        Mnemonic::Cwde => (Register::AX, Register::EAX, 16),
+        Mnemonic::Cdqe => (Register::EAX, Register::RAX, 32),
+        Mnemonic::Cwd => (Register::AX, Register::DX, 16),
+        Mnemonic::Cdq => (Register::EAX, Register::EDX, 32),
+        _ => (Register::RAX, Register::RDX, 64),
+    };
+    let value = match state.register(source) {
+        Value::Const(value) => {
+            let shift = 64 - bits;
+            let signed = i64::from_ne_bytes((value << shift).to_ne_bytes()) >> shift;
+            let widened = u64::from_ne_bytes(signed.to_ne_bytes());
+            let into_data = matches!(target, Register::DX | Register::EDX | Register::RDX);
+            let result = if into_data {
+                0u64.wrapping_sub(widened >> 63)
+            } else {
+                widened
+            };
+            let width = u32::try_from(target.size() * 8).unwrap_or(64);
+            Value::Const(result & low_mask(width))
+        }
+        _ => Value::Unknown,
+    };
+    state.set_register(target, value);
+    None
 }
 
 fn track_unmodelled(

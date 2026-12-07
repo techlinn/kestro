@@ -108,6 +108,7 @@ pub(crate) struct Program {
     pub(crate) il_only: bool,
     pub(crate) origin: Origin,
     pub(crate) user_mode: bool,
+    pub(crate) offset_table: Option<u64>,
     pub(crate) overview: Option<Overview>,
 }
 
@@ -129,6 +130,7 @@ impl Program {
             il_only: false,
             origin: Origin::File,
             user_mode: false,
+            offset_table: None,
             overview: None,
         }
     }

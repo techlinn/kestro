@@ -2,7 +2,9 @@ use iced_x86::{
     Instruction, InstructionInfoFactory, InstructionInfoOptions, Mnemonic, OpAccess, OpKind,
 };
 
-use crate::analysis::flow::machine_state::{Cell, Index, IndexBound, MachineState, Value};
+use crate::analysis::flow::machine_state::{
+    Cell, Index, IndexBound, MachineState, Value, register_index,
+};
 use crate::analysis::flow::replay::Replay;
 use crate::analysis::flow::value_tracking::{compared_cell, operand_value};
 use crate::loader::Image;
@@ -55,6 +57,48 @@ pub(super) fn enumerate_cases(
     table.cells.sort_unstable();
     table.cells.dedup();
     Some(table)
+}
+
+// 32-bit PIC code reads its tables through a register holding the GOT
+pub(super) fn with_offset_table(
+    dispatch: &Dispatch<'_>,
+    table: u64,
+    info: &mut InstructionInfoFactory,
+) -> Option<JumpTable> {
+    let index = match dispatch.bound.index {
+        Index::Register(register) => Some(register),
+        Index::Cell(_) => None,
+    };
+    let mut candidates: Vec<usize> = dispatch
+        .since_bound
+        .iter()
+        .chain(std::iter::once(dispatch.jump))
+        .flat_map(|instruction| {
+            [
+                instruction.memory_base(),
+                instruction.memory_index(),
+                instruction.op1_register(),
+            ]
+        })
+        .filter_map(register_index)
+        .filter(|&register| Some(register) != index)
+        .filter(|&register| dispatch.state_at_bound.full_register(register) == Value::Unknown)
+        .collect();
+    candidates.sort_unstable();
+    candidates.dedup();
+    for register in candidates {
+        let mut state = dispatch.state_at_bound.clone();
+        state.set_full_register(register, Value::Const(table));
+        let seeded = Dispatch {
+            state_at_bound: &state,
+            ..*dispatch
+        };
+        if let Some(found) = enumerate_cases(&seeded, info).filter(|found| found.targets.len() > 1)
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn case_target(

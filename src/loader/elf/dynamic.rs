@@ -6,6 +6,7 @@ use crate::loader::image::{Bitness, Image};
 use crate::loader::program::{Import, Program, RootKind};
 
 const TAG_PLT_RELOCS_LEN: u64 = 2;
+const TAG_PLT_OFFSET_TABLE: u64 = 3;
 const TAG_HASH: u64 = 4;
 const TAG_STRTAB: u64 = 5;
 const TAG_SYMTAB: u64 = 6;
@@ -294,6 +295,9 @@ fn gnu_hash_symbol_count(image: &Image, hash: u64) -> Option<u64> {
 }
 
 pub(super) fn read_dynamic_roots(program: &mut Program, dynamic: &Dynamic) {
+    program.offset_table = dynamic
+        .value(TAG_PLT_OFFSET_TABLE)
+        .filter(|&table| table != 0 && program.image.bitness == Bitness::Bits32);
     let [init, fini, preinit] =
         ROUTINE_ARRAYS.map(|tags| routine_array(&program.image, dynamic, tags));
     let first = dynamic.value(TAG_INIT).filter(|&routine| routine != 0);

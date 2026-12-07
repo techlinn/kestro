@@ -5,11 +5,14 @@ use crate::analysis::flow::call_returns::{
     Exit, FRAME_RETURN, FRAME_WORDS, REWRITTEN_RETURN, Resume, frame_return_words,
 };
 use crate::analysis::flow::faults::{SINGLE_STEP, proven_fault};
-use crate::analysis::flow::jump_table::{Dispatch, JumpTable, LONGEST_DISPATCH, enumerate_cases};
+use crate::analysis::flow::jump_table::{
+    Dispatch, JumpTable, LONGEST_DISPATCH, enumerate_cases, with_offset_table,
+};
 use crate::analysis::flow::kernel_entry::{kernel_writes, sysexit_return_slots};
 use crate::analysis::flow::machine_state::{HandlerKind, IndexBound, MachineState, Trap, Value};
 use crate::analysis::flow::noreturn_imports::never_returns;
 use crate::analysis::flow::seh_frame::installed_handler;
+use crate::analysis::flow::subtracted_bound::{LOOK_BACK, subtracted_bound};
 use crate::analysis::flow::value_sets::track_members;
 use crate::analysis::flow::value_tracking::{
     CellStore, Memory, add, memory_address, operand_value, track,
@@ -345,7 +348,7 @@ impl<'a> Flow<'a> {
                 run.state.bound = Some(run.state.bounded(index, largest, trail_len));
             }
         } else {
-            run.state.refute(condition, trail_len);
+            self.refute_on_trail(instruction, condition, run);
         }
         if run
             .state
@@ -385,7 +388,7 @@ impl<'a> Flow<'a> {
         if instruction.is_jcc_short_or_near() {
             self.keep_edge_facts(instruction, condition, run);
             let trail_len = self.trail.len();
-            run.state.refute(condition, trail_len);
+            self.refute_on_trail(instruction, condition, run);
             if run
                 .state
                 .bound
@@ -395,6 +398,33 @@ impl<'a> Flow<'a> {
             }
         }
         self.fall_through(instruction, run)
+    }
+
+    fn refute_on_trail(
+        &mut self,
+        instruction: &Instruction,
+        condition: ConditionCode,
+        run: &mut Run,
+    ) {
+        let trail_len = self.trail.len();
+        run.state.refute(condition, trail_len);
+        let fresh = run
+            .state
+            .bound
+            .is_some_and(|bound| bound.trail_len == trail_len);
+        if fresh || !matches!(condition, ConditionCode::a | ConditionCode::ae) {
+            return;
+        }
+        let recent = &self.trail_code[self.trail_code.len().saturating_sub(LOOK_BACK)..];
+        if recent
+            .last()
+            .is_none_or(|last| last.ip() != instruction.ip())
+        {
+            return;
+        }
+        if let Some((index, largest)) = subtracted_bound(recent, condition) {
+            run.state.bound = Some(run.state.bounded(index, largest, trail_len));
+        }
     }
 
     pub(super) fn import_operand(
@@ -883,6 +913,9 @@ impl<'a> Flow<'a> {
             since_bound: &since_bound,
             jump: instruction,
         };
-        enumerate_cases(&dispatch, &mut self.info)
+        enumerate_cases(&dispatch, &mut self.info).or_else(|| {
+            let table = self.program.offset_table?;
+            with_offset_table(&dispatch, table, &mut self.info)
+        })
     }
 }
