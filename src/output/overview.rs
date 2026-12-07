@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
-use crate::analysis::{CodeSummary, Disassembly};
+use crate::analysis::{CodeSummary, Disassembly, EmulatedRun, Halt};
 use crate::loader::{LayoutRow, Overview, counted_noun};
 use crate::output::findings::{Finding, findings, line_findings, with_layers};
 use crate::output::json::{SCHEMA, format_name, push_string};
@@ -10,6 +10,7 @@ use crate::output::tokens::{DIM, RED, RESET};
 const KEY_WIDTH: usize = 18;
 
 const SHOWN_FINDINGS: usize = 100;
+const SHOWN_RUNS: usize = 8;
 
 pub(super) fn write_overview(
     disassembly: &Disassembly<'_>,
@@ -51,6 +52,7 @@ pub(super) fn write_overview(
         &listed(&disassembly.protection(&summary)),
         colored,
     );
+    push_emulation(&mut text, disassembly.emulated_runs(), colored);
     push_findings(&mut text, &found, colored);
 
     text.push('\n');
@@ -72,6 +74,74 @@ fn push_findings(text: &mut String, found: &[Finding], colored: bool) {
     if found.len() > SHOWN_FINDINGS {
         let _ = writeln!(text, "  and {} more", found.len() - SHOWN_FINDINGS);
     }
+}
+
+fn push_emulation(text: &mut String, runs: &[EmulatedRun], colored: bool) {
+    if runs.is_empty() {
+        push_line(text, "emulation", "none", colored);
+        return;
+    }
+    let count = u64::try_from(runs.len()).unwrap_or(u64::MAX);
+    push_line(
+        text,
+        "emulation",
+        &counted_noun(count, "run", "runs"),
+        colored,
+    );
+    for run in runs.iter().take(SHOWN_RUNS) {
+        let executed = counted_noun(run.executed, "instruction", "instructions");
+        let _ = writeln!(text, "  {:#x}  {executed}, {}", run.start, outcome(run));
+    }
+    if runs.len() > SHOWN_RUNS {
+        let _ = writeln!(text, "  and {} more", runs.len() - SHOWN_RUNS);
+    }
+}
+
+fn outcome(run: &EmulatedRun) -> String {
+    let at = run.stopped_at;
+    match &run.halt {
+        Halt::Returned => "returned".to_string(),
+        Halt::Budget => format!("stopped by the instruction budget at {at:#x}"),
+        Halt::Undecodable => format!("stopped at {at:#x}: no valid instruction there"),
+        Halt::Unsupported(mnemonic) => format!("stopped at {at:#x}: {mnemonic} is not emulated"),
+        Halt::Unmodelled(name) => format!("stopped at {at:#x}: {name} is not modelled"),
+        Halt::Outside(target) => {
+            format!("stopped at {at:#x}: jumps to {target:#x}, outside known code")
+        }
+        Halt::Segment => format!("stopped at {at:#x}: reads through fs or gs"),
+        Halt::Memory => format!("stopped at {at:#x}: touches unmapped memory"),
+    }
+}
+
+fn reason(halt: &Halt) -> &'static str {
+    match halt {
+        Halt::Returned => "returned",
+        Halt::Budget => "budget",
+        Halt::Undecodable => "undecodable",
+        Halt::Unsupported(_) => "unsupported",
+        Halt::Unmodelled(_) => "unmodelled",
+        Halt::Outside(_) => "outside",
+        Halt::Segment => "segment",
+        Halt::Memory => "memory",
+    }
+}
+
+fn push_emulation_json(text: &mut String, runs: &[EmulatedRun]) {
+    text.push_str(",\"emulation\":[");
+    for (index, run) in runs.iter().enumerate() {
+        text.push_str(if index == 0 { "" } else { "," });
+        let _ = write!(
+            text,
+            "{{\"start\":\"{:#x}\",\"instructions\":{},\"stopped_at\":\"{:#x}\",\"reason\":\"{}\",\"detail\":",
+            run.start,
+            run.executed,
+            run.stopped_at,
+            reason(&run.halt)
+        );
+        push_string(text, &outcome(run));
+        text.push('}');
+    }
+    text.push(']');
 }
 
 fn push_line(text: &mut String, key: &str, value: &str, colored: bool) {
@@ -217,6 +287,7 @@ pub(super) fn write_overview_json(
         push_string(&mut text, item);
     }
     text.push(']');
+    push_emulation_json(&mut text, disassembly.emulated_runs());
     push_layout_json(&mut text, overview);
     push_anomalies_json(&mut text, overview, &code_anomalies(disassembly));
     push_findings_json(&mut text, &found);

@@ -118,7 +118,7 @@ sections          address                   memory   file offset   file size  pe
 anomalies         none
 ```
 
-It also covers imports, exports, overlay, signature, build tool and timestamp, and recognises .NET, Go and Rust binaries.
+It also covers imports, exports, overlay, signature, build tool and timestamp, recognises .NET, Go and Rust binaries, and says how far the emulator got through the startup code and why it stopped.
 
 ## Measured
 

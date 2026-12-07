@@ -17,13 +17,16 @@ mod summary;
 mod sweep;
 mod xrefs;
 
+use crate::analysis::emulator::Emulation;
 use crate::analysis::flow::Flow;
 use crate::analysis::names::Names;
 use crate::loader::Program;
 
 pub(crate) use code_map::Evidence;
 pub(crate) use decoder::CpuVendor;
-pub(crate) use emulator::{Layer, api_names, decoded_string, handler_resume, hash_of, return_site};
+pub(crate) use emulator::{
+    EmulatedRun, Halt, Layer, api_names, decoded_string, handler_resume, hash_of, return_site,
+};
 pub(crate) use flow::{Note, SystemTable, linux_system_call};
 pub(crate) use functions::{Function, Kind};
 pub(crate) use hashing::FastMap;
@@ -38,6 +41,7 @@ pub(super) struct Disassembly<'p> {
     flow: Flow<'p>,
     names: Names<'p>,
     layers: Vec<Layer>,
+    runs: Vec<EmulatedRun>,
 }
 
 pub(super) fn analyze(program: &Program, vendor: CpuVendor) -> Disassembly<'_> {
@@ -46,8 +50,8 @@ pub(super) fn analyze(program: &Program, vendor: CpuVendor) -> Disassembly<'_> {
 
     let names = Names::collect(program, &mut flow);
     let calls = emulator::ModelledCalls::new(program);
-    let layers = if program.il_only {
-        Vec::new()
+    let emulation = if program.il_only {
+        Emulation::default()
     } else {
         emulated_layers(program, &flow, &calls)
     };
@@ -56,7 +60,8 @@ pub(super) fn analyze(program: &Program, vendor: CpuVendor) -> Disassembly<'_> {
         vendor,
         flow,
         names,
-        layers,
+        layers: emulation.layers,
+        runs: emulation.runs,
     }
 }
 
@@ -64,18 +69,22 @@ fn emulated_layers(
     program: &Program,
     flow: &Flow<'_>,
     calls: &emulator::ModelledCalls<'_>,
-) -> Vec<Layer> {
+) -> Emulation {
     let mut chain = roots::startup_order(program);
     chain.extend(program.entry);
-    let mut layers = emulator::emulate(&program.image, &chain, calls);
+    let mut emulation = emulator::emulate(&program.image, &chain, calls);
     let writers = flow
         .code_writers()
         .iter()
         .filter(|entry| !chain.contains(entry));
-    layers.extend(writers.flat_map(|&start| emulator::emulate(&program.image, &[start], calls)));
-    layers.sort_by_key(|layer| layer.start);
-    layers.dedup_by_key(|layer| layer.start);
-    layers
+    for &start in writers {
+        let more = emulator::emulate(&program.image, &[start], calls);
+        emulation.layers.extend(more.layers);
+        emulation.runs.extend(more.runs);
+    }
+    emulation.layers.sort_by_key(|layer| layer.start);
+    emulation.layers.dedup_by_key(|layer| layer.start);
+    emulation
 }
 
 fn walk_program(program: &Program, vendor: CpuVendor) -> Flow<'_> {
@@ -99,6 +108,10 @@ impl<'p> Disassembly<'p> {
 
     pub(super) fn layers(&self) -> &[Layer] {
         &self.layers
+    }
+
+    pub(crate) fn emulated_runs(&self) -> &[EmulatedRun] {
+        &self.runs
     }
 
     pub(super) fn label(&self, address: u64) -> Option<Label<'p>> {

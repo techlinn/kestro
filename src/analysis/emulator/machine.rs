@@ -1,5 +1,6 @@
 use iced_x86::{ConditionCode, Instruction, OpKind, Register};
 
+use crate::analysis::emulator::Halt;
 use crate::analysis::emulator::memory::{Memory, stack_top};
 use crate::loader::{Bitness, Image};
 
@@ -38,6 +39,7 @@ pub(super) struct Machine<'a> {
     pub(super) ip: u64,
     pub(super) x87_ip: u64,
     pub(super) memory: Memory<'a>,
+    pub(super) halt: Option<Halt>,
 }
 
 impl<'a> Machine<'a> {
@@ -50,6 +52,7 @@ impl<'a> Machine<'a> {
             ip: start,
             x87_ip: 0,
             memory: Memory::new(image, mode),
+            halt: None,
         };
         machine.registers[4] = stack_top(mode);
         machine.push(back)?;

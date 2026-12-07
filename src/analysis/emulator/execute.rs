@@ -1,5 +1,6 @@
 use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 
+use crate::analysis::emulator::Halt;
 use crate::analysis::emulator::machine::{CARRY, Machine, OVERFLOW, mask};
 
 const MOST_ROUNDS: u64 = 0x100_0000;
@@ -485,6 +486,11 @@ fn x87(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flow> {
     Some(Flow::Next)
 }
 
+fn unsupported(machine: &mut Machine<'_>, mnemonic: Mnemonic) -> Option<Flow> {
+    machine.halt = Some(Halt::Unsupported(format!("{mnemonic:?}").to_lowercase()));
+    None
+}
+
 pub(super) fn execute(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flow> {
     if (Mnemonic::F2xm1..=Mnemonic::Fyl2xp1).contains(&instruction.mnemonic()) {
         return x87(machine, instruction);
@@ -542,6 +548,6 @@ pub(super) fn execute(machine: &mut Machine<'_>, instruction: &Instruction) -> O
             conditional(machine, instruction)
         }
         _ if instruction.is_string_instruction() => string(machine, instruction),
-        _ => None,
+        mnemonic => unsupported(machine, mnemonic),
     }
 }

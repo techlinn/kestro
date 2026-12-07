@@ -24,6 +24,31 @@ const MOST_WALKED: usize = 500_000;
 const HELPER_BUDGET: u64 = 64;
 const LONGEST_SKIP: u64 = 256;
 
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Halt {
+    Returned,
+    Budget,
+    Undecodable,
+    Unsupported(String),
+    Unmodelled(String),
+    Outside(u64),
+    Segment,
+    Memory,
+}
+
+pub(crate) struct EmulatedRun {
+    pub(crate) start: u64,
+    pub(crate) executed: u64,
+    pub(crate) stopped_at: u64,
+    pub(crate) halt: Halt,
+}
+
+#[derive(Default)]
+pub(crate) struct Emulation {
+    pub(crate) layers: Vec<Layer>,
+    pub(crate) runs: Vec<EmulatedRun>,
+}
+
 pub(crate) struct Layer {
     pub(crate) start: u64,
     pub(crate) bytes: Vec<u8>,
@@ -52,36 +77,66 @@ impl Layer {
     }
 }
 
-pub(crate) fn emulate(image: &Image, starts: &[u64], calls: &ModelledCalls<'_>) -> Vec<Layer> {
+pub(crate) fn emulate(image: &Image, starts: &[u64], calls: &ModelledCalls<'_>) -> Emulation {
     let mode = image.bitness;
     let Some((&last, before)) = starts.split_last() else {
-        return Vec::new();
+        return Emulation::default();
     };
     let Some(mut machine) = Machine::new(image, mode, last, OUTSIDE) else {
-        return Vec::new();
+        return Emulation::default();
     };
     let Some(mut loader) = Loader::new(&mut machine, calls) else {
-        return Vec::new();
+        return Emulation::default();
     };
     let mut executed = BTreeSet::new();
+    let mut runs = Vec::new();
     for &start in before {
         if machine.restart(start, OUTSIDE).is_some() {
-            run(&mut machine, &mut loader, &mut executed, STARTUP_BUDGET);
+            runs.push(run(
+                &mut machine,
+                &mut loader,
+                &mut executed,
+                STARTUP_BUDGET,
+            ));
         }
     }
     if !before.is_empty() && machine.restart(last, OUTSIDE).is_none() {
-        return Vec::new();
+        return Emulation::default();
     }
-    run(&mut machine, &mut loader, &mut executed, BUDGET);
+    runs.push(run(&mut machine, &mut loader, &mut executed, BUDGET));
     let walked = walk(&machine, &executed);
-    layers(&machine, &loader, &walked)
+    Emulation {
+        layers: layers(&machine, &loader, &walked),
+        runs,
+    }
 }
 
-fn run(machine: &mut Machine<'_>, loader: &mut Loader, executed: &mut BTreeSet<u64>, budget: u64) {
-    for _ in 0..budget {
-        if machine.ip == OUTSIDE || step(machine, loader, executed).is_none() {
-            break;
+fn run(
+    machine: &mut Machine<'_>,
+    loader: &mut Loader,
+    executed: &mut BTreeSet<u64>,
+    budget: u64,
+) -> EmulatedRun {
+    let start = machine.ip;
+    let mut count = 0;
+    let (stopped_at, halt) = loop {
+        let at = machine.ip;
+        if at == OUTSIDE {
+            break (at, Halt::Returned);
         }
+        if count == budget {
+            break (at, Halt::Budget);
+        }
+        if step(machine, loader, executed).is_none() {
+            break (at, machine.halt.take().unwrap_or(Halt::Memory));
+        }
+        count += 1;
+    };
+    EmulatedRun {
+        start,
+        executed: count,
+        stopped_at,
+        halt,
     }
 }
 
@@ -137,10 +192,14 @@ fn step(
     loader: &mut Loader,
     executed: &mut BTreeSet<u64>,
 ) -> Option<()> {
-    let (instruction, _) = decode_at(machine, machine.ip)?;
+    let Some((instruction, _)) = decode_at(machine, machine.ip) else {
+        machine.halt = Some(Halt::Undecodable);
+        return None;
+    };
     if rewritten(machine, machine.ip).is_some() {
         executed.insert(machine.ip);
     }
+    let segment = matches!(instruction.memory_segment(), Register::FS | Register::GS);
     let next = instruction.next_ip() & mask(machine.width());
     let flow = match execute(machine, &instruction) {
         Some(flow) => flow,
@@ -148,7 +207,12 @@ fn step(
             system_call(machine)?;
             Flow::Next
         }
-        None => return None,
+        None => {
+            if machine.halt.is_none() && segment {
+                machine.halt = Some(Halt::Segment);
+            }
+            return None;
+        }
     };
     match flow {
         Flow::Next => machine.ip = next,

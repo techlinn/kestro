@@ -1,5 +1,6 @@
 use iced_x86::Register;
 
+use crate::analysis::emulator::Halt;
 use crate::analysis::emulator::machine::{Machine, mask};
 use crate::loader::bare_import;
 use crate::loader::{Bitness, Program};
@@ -97,9 +98,16 @@ impl Loader {
     }
 
     pub(super) fn call(&mut self, machine: &mut Machine<'_>, target: u64) -> Option<()> {
-        let name = short_name(self.procedure(target)?).to_string();
+        let Some(procedure) = self.procedure(target).map(str::to_string) else {
+            machine.halt = Some(Halt::Outside(target));
+            return None;
+        };
+        let name = short_name(&procedure).to_string();
         let back = machine.pop()?;
-        let (result, arguments) = self.model(machine, &name)?;
+        let Some((result, arguments)) = self.model(machine, &name) else {
+            machine.halt = Some(Halt::Unmodelled(procedure));
+            return None;
+        };
         if machine.mode == Bitness::Bits32 {
             machine.registers[4] = machine.registers[4].wrapping_add(arguments * 4) & mask(32);
         }
@@ -152,7 +160,10 @@ pub(super) fn system_call(machine: &mut Machine<'_>) -> Option<()> {
     let result = match machine.registers[0] {
         9 => machine.memory.allocate(machine.get(Register::RSI)?)?,
         10 | 11 => 0,
-        _ => return None,
+        number => {
+            machine.halt = Some(Halt::Unmodelled(format!("system call {number}")));
+            return None;
+        }
     };
     machine.registers[0] = result;
     Some(())
