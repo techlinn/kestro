@@ -67,10 +67,17 @@ fn fail(message: &str) -> ExitCode {
 
 fn scan(options: &Options, text: &str, mask: Option<&str>) -> Result<(), String> {
     let pattern = pattern::parse(text, mask)?;
-    let program = load(options, false)?;
-    let mut text = pattern::scan_text(&program, &pattern);
+    let mut text = String::new();
+    if !options.file.as_os_str().is_empty() {
+        text = pattern::scan_text(&load(options, false)?, &pattern);
+    }
     if let Some(dir) = &options.corpus {
-        text.push_str(&pattern::corpus_text(&pattern, dir, &options.file)?);
+        let corpus = pattern::corpus_text(&pattern, dir, &options.file)?;
+        text.push_str(if text.is_empty() {
+            corpus.trim_start()
+        } else {
+            &corpus
+        });
     }
     output::print_plain(&text)
 }

@@ -54,7 +54,8 @@ usage: kestro [options] <file> [function | import | address]
                        build; give it again for more builds
       --corpus <dir>   with --scan or --make-pattern, scan every file under
                        the folder with 4 workers and list the files that
-                       match (run kestro under nice for low priority)
+                       match; --scan then needs no file of its own (run
+                       kestro under nice for low priority)
       --targets <file>
                        with --make-pattern, make a pattern for every name or
                        address in the file, one per line, as CSV or JSON
@@ -339,11 +340,12 @@ fn finish(mut options: Arguments, positional: Vec<OsString>) -> Result<Invocatio
     check_companions(&options)?;
     options.file = if hex {
         PathBuf::from("<hex>")
+    } else if let Some(file) = positional.next() {
+        file.into()
+    } else if options.corpus.is_some() && matches!(options.command, Command::Scan(_)) {
+        PathBuf::new()
     } else {
-        positional
-            .next()
-            .ok_or("no input file (try --help)")?
-            .into()
+        return Err("no input file (try --help)".to_string());
     };
     let whole = !matches!(options.mode, Mode::Listing | Mode::Graph);
     if whole && !hex {

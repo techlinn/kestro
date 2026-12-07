@@ -65,7 +65,7 @@ Common objdump flags work too, combined ones like `-drw` included. Output is col
 | `--diff` | compare two builds: list the functions that changed, were renamed, removed or added, matched by name and then by code with addresses masked |
 | `--reference-pattern` | a pattern over code that calls or addresses the function, with the numbers that resolve the target |
 | `--against <file> with --make-pattern`, `test the pattern on another` | build; give it again for more builds |
-| `--corpus <dir>` | with --scan or --make-pattern, scan every file under the folder with 4 workers and list the files that match (run kestro under nice for low priority) |
+| `--corpus <dir>` | with --scan or --make-pattern, scan every file under the folder with 4 workers and list the files that match; --scan then needs no file of its own (run kestro under nice for low priority) |
 | `--targets <file>` | with --make-pattern, make a pattern for every name or address in the file, one per line, as CSV or JSON |
 | `--scan-list <file>` | scan for every pattern in the file, one name and pattern per line, as CSV or JSON |
 | `--format <rust\|c>` | with --pattern or --make-pattern, print only the pattern as code with a find function |
