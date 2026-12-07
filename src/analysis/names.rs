@@ -277,6 +277,7 @@ impl<'p> Names<'p> {
             .or_else(derived)
             .or_else(|| self.raw_symbol(name))
             .or_else(|| self.unnamed_function(name))
+            .or_else(|| c_decorated(&shown, name))
             .or_else(|| without_parameters(&shown, name))
     }
 
@@ -328,6 +329,13 @@ impl<'p> Names<'p> {
             .filter(|entry| entry.1.to_ascii_lowercase().contains(&needle));
         matching.take(most).map(|entry| entry.1).collect()
     }
+}
+
+fn c_decorated(shown: &[(u64, Cow<'_, str>)], name: &str) -> Option<u64> {
+    shown
+        .iter()
+        .find(|entry| entry.1.strip_prefix('_') == Some(name))
+        .map(|entry| entry.0)
 }
 
 fn without_parameters(shown: &[(u64, Cow<'_, str>)], name: &str) -> Option<u64> {
