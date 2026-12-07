@@ -2,7 +2,7 @@ use iced_x86::{FlowControl, Instruction, Mnemonic, OpKind};
 
 use crate::analysis::code_map::{NO_OWNER, Place};
 use crate::analysis::pairs::{PairMarks, Pairs, Sorted};
-use crate::loader::{Image, string_at};
+use crate::loader::{Image, header_string, string_at};
 
 pub(super) const KINDS: usize = 5;
 
@@ -178,16 +178,33 @@ impl crate::analysis::Disassembly<'_> {
 
     pub(crate) fn string_uses(&self) -> Vec<StringUse> {
         let image = &self.program.image;
-        let pairs: Vec<(u64, u64)> = self.flow.references().of(Reference::Pointer).collect();
+        let table = self.flow.references();
+        let mut pairs: Vec<(u64, u64, bool)> = table
+            .of(Reference::Pointer)
+            .map(|(to, from)| (to, from, true))
+            .chain(
+                table
+                    .of(Reference::Read)
+                    .map(|(to, from)| (to, from, false)),
+            )
+            .collect();
+        pairs.sort_unstable();
         let mut found = Vec::new();
         for group in pairs.chunk_by(|left, right| left.0 == right.0) {
             let address = group[0].0;
-            let Some(text) = string_at(image, address) else {
+            let pointed = group.iter().any(|pair| pair.2);
+            let text = if pointed {
+                string_at(image, address)
+            } else {
+                header_string(image, address)
+            };
+            let Some(text) = text else {
                 continue;
             };
             let mut users: Vec<String> = group
                 .iter()
-                .map(|&(_, from)| self.owner_name(from))
+                .filter(|pair| pair.2 == pointed)
+                .map(|&(_, from, _)| self.owner_name(from))
                 .collect();
             users.sort_unstable();
             users.dedup();

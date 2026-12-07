@@ -11,7 +11,27 @@ pub(crate) fn string_at(image: &Image, address: u64) -> Option<String> {
     }
     let bytes = image.bytes_from(address)?;
     let window = &bytes[..bytes.len().min(SCANNED)];
-    narrow_string(window).or_else(|| wide_string(window))
+    narrow_string(window)
+        .or_else(|| wide_string(window))
+        .or_else(|| header_string(image, address))
+}
+
+pub(crate) fn header_string(image: &Image, address: u64) -> Option<String> {
+    let word = image.pointer_width.pointer_bytes();
+    let text_at = image.load(address, word)?;
+    let len = usize::try_from(image.load(address + word as u64, word)?).ok()?;
+    if image.is_code(address)
+        || image.is_code(text_at)
+        || !(SHORTEST_IN_DATA..=SCANNED).contains(&len)
+    {
+        return None;
+    }
+    let window = image.bytes_from(text_at)?;
+    let text = window.get(..len)?;
+    let readable = text.iter().all(|&byte| is_text(u16::from(byte)));
+    let exact = window.get(len) == Some(&0);
+    let packed = !window[..window.len().min(SCANNED)].contains(&0);
+    (readable && (exact || packed)).then(|| quoted(text.iter().map(|&byte| u16::from(byte))))
 }
 
 pub(crate) fn narrow_text(image: &Image, address: u64) -> Option<&[u8]> {

@@ -22,7 +22,7 @@ pub(crate) use demangle::{may_be_mangled, shown_name};
 pub(crate) use image::{Bitness, Image, Region};
 pub(crate) use overview::{LayoutRow, Overview, counted_noun};
 pub(crate) use program::{FileFormat, Program, RANK_GENERATED, Root, RootKind, bare_import};
-pub(crate) use strings::{narrow_text, string_at, whole_string};
+pub(crate) use strings::{header_string, narrow_text, string_at, whole_string};
 
 #[derive(Clone, Copy)]
 pub(super) struct RawCode {
