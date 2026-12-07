@@ -126,20 +126,20 @@ It also covers imports, exports, overlay, signature, build tool and timestamp, a
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/speed-dark.svg">
-  <img src="assets/speed-light.svg" width="820" alt="Bar charts of seconds to disassemble four large files. kestro is faster than objdump on each and slower than llvm-objdump on the three largest.">
+  <img src="assets/speed-light.svg" width="820" alt="Bar charts of seconds to disassemble four large files. kestro is faster than objdump and llvm-objdump on each.">
 </picture>
 
-Static Linux build, output discarded, same machine for every tool. kestro keeps the whole file and a map of its code in memory: 1577 MB at peak on the largest file, against 372 MB for objdump.
+Static Linux build, output discarded, same machine for every tool. kestro keeps the whole file and a map of its code in memory: 1367 MB at peak on the largest file, against 372 MB for objdump.
 
 <details>
 <summary>Time and peak memory for every tool</summary>
 
 | File | kestro | kestro --json | objdump -d | llvm-objdump -d |
 |---|---|---|---|---|
-| shell32.dll, Windows 11, 6.2 MB of code | 0.85 s, 58 MB | 0.92 s, 68 MB | 1.19 s, 14 MB | 0.85 s, 43 MB |
-| libclang-cpp.so, 88 MB | 7.15 s, 381 MB | 7.78 s, 386 MB | 9.32 s, 94 MB | 6.52 s, 128 MB |
-| libxul.so, 196 MB | 17.80 s, 830 MB | 19.27 s, 830 MB | 22.43 s, 144 MB | 15.18 s, 169 MB |
-| libQt6WebEngineCore.so, 343 MB | 28.34 s, 1577 MB | 30.78 s, 1577 MB | 35.30 s, 372 MB | 24.98 s, 441 MB |
+| shell32.dll, Windows 11, 6.2 MB of code | 0.59 s, 60 MB | 0.60 s, 72 MB | 1.20 s, 14 MB | 0.86 s, 47 MB |
+| libclang-cpp.so, 88 MB | 4.97 s, 345 MB | 4.96 s, 355 MB | 9.25 s, 95 MB | 6.50 s, 131 MB |
+| libxul.so, 196 MB | 12.36 s, 742 MB | 12.72 s, 766 MB | 22.63 s, 144 MB | 15.36 s, 171 MB |
+| libQt6WebEngineCore.so, 343 MB | 19.34 s, 1367 MB | 20.40 s, 1409 MB | 38.35 s, 372 MB | 26.84 s, 444 MB |
 
 </details>
 
