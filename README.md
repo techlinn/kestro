@@ -54,7 +54,7 @@ Common objdump flags work too, combined ones like `-drw` included. Output is col
 | `--info` | summarise the file, what the loader really maps and where the headers and the loader disagree |
 | `--strings` | list the strings the code uses, each with the functions that use it |
 | `--graph` | print a function's blocks and edges as Graphviz DOT, or as JSON with --json |
-| `--check` | print the anomalies and findings --info lists and exit 2 when there are any, 0 when there are none |
+| `--check` | print the anomalies and the anti-disassembly findings --info lists, and exit 2 when there are any, 0 when there are none |
 | `--json` | write JSON |
 | `--jsonl` | write JSON Lines: a header object, then one object per listing line or function, streamed |
 | `--raw <32\|64>` | treat the file as raw code of that bitness (objdump's --target=binary with -m i386 or -m i386:x86-64 also works; -b stays the short form of --bytes) |

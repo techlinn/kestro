@@ -27,8 +27,9 @@ usage: kestro [options] <file> [function | import | address]
                        functions that use it
       --graph          print a function's blocks and edges as Graphviz
                        DOT, or as JSON with --json
-      --check          print the anomalies and findings --info lists and
-                       exit 2 when there are any, 0 when there are none
+      --check          print the anomalies and the anti-disassembly
+                       findings --info lists, and exit 2 when there are
+                       any, 0 when there are none
       --json           write JSON
       --jsonl          write JSON Lines: a header object, then one object
                        per listing line or function, streamed
