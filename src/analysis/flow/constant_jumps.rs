@@ -2,7 +2,7 @@ use iced_x86::{Instruction, InstructionInfoFactory, Mnemonic, OpKind, Register};
 
 use crate::analysis::code_map::Flag;
 use crate::analysis::flow::known_bits::Bits;
-use crate::analysis::flow::machine_state::{MachineState, Value};
+use crate::analysis::flow::machine_state::{MachineState, Value, low_mask};
 use crate::analysis::flow::replay::Replay;
 use crate::analysis::flow::value_tracking::memory_address;
 use crate::analysis::flow::{Flow, Note, Run, Step};
@@ -11,6 +11,7 @@ use crate::loader::{Bitness, Image};
 const LONGEST_SLICE: usize = 30;
 const MOST_CELLS: u64 = 256;
 const FEWEST_CELLS: usize = 2;
+const MOST_INDEX_BITS: u32 = 8;
 
 fn applies_key(instruction: &Instruction) -> bool {
     let immediate = instruction.op_count() == 2
@@ -58,7 +59,7 @@ impl Flow<'_> {
         if constant_index {
             return None;
         }
-        if let Some(step) = self.jump_through_byte_index(instruction, run) {
+        if let Some(step) = self.jump_through_bounded_index(instruction, run) {
             return Some(step);
         }
         if let Some(step) = self.jump_through_constants(instruction, run) {
@@ -67,7 +68,7 @@ impl Flow<'_> {
         self.jump_through_encoded_table(instruction, run)
     }
 
-    fn jump_through_byte_index(
+    fn jump_through_bounded_index(
         &mut self,
         instruction: &Instruction,
         run: &mut Run,
@@ -76,15 +77,17 @@ impl Flow<'_> {
         if instruction.op0_kind() != OpKind::Memory || index == Register::None {
             return None;
         }
-        let known = Bits::of(run.state.register(index), 64);
-        let byte = known.known & !0xff == !0xff && known.ones & !0xff == 0;
-        if !byte {
+        let width = u32::try_from(index.size() * 8).ok()?;
+        let known = Bits::of(run.state.register(index), width);
+        let unknown = low_mask(width) & !known.known;
+        if unknown == 0 || unknown.count_ones() > MOST_INDEX_BITS {
             return None;
         }
-        let mut targets = Vec::with_capacity(256);
-        for value in 0..256u64 {
+        let mut targets = Vec::new();
+        let mut free = 0;
+        loop {
             let mut state = run.state.clone();
-            state.set_register(index, Value::Const(value));
+            state.set_register(index, Value::Const(known.ones | free));
             let [target] = self.state_targets(instruction, &state)?[..] else {
                 return None;
             };
@@ -92,10 +95,19 @@ impl Flow<'_> {
                 return None;
             }
             targets.push(target);
+            free = free.wrapping_sub(unknown) & unknown;
+            if free == 0 {
+                break;
+            }
         }
         targets.sort_unstable();
         targets.dedup();
-        self.set_note(run.current, Note::BytecodeDispatch(targets.len()));
+        let note = if unknown == 0xff {
+            Note::BytecodeDispatch(targets.len())
+        } else {
+            Note::JumpTable(targets.len())
+        };
+        self.set_note(run.current, note);
         self.mark_decision(run);
         for &target in &targets {
             self.stage_branch(target, run);
