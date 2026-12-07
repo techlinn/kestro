@@ -384,8 +384,17 @@ impl<'a> Flow<'a> {
             self.drop_note(run.current);
         }
 
-        self.stage_branch(target, run);
-        if instruction.is_jcc_short_or_near() {
+        let near = instruction.is_jcc_short_or_near();
+        let windows = self.program.format == FileFormat::Pe;
+        if near && windows && self.image.is_backed(target) && self.leaves_extent(run, target) {
+            let callee = self.stage_function(target, run);
+            self.add_edge(run.current, target);
+            self.calls
+                .returns_like(run.owner, callee, &mut self.resumes);
+        } else {
+            self.stage_branch(target, run);
+        }
+        if near {
             self.keep_edge_facts(instruction, condition, run);
             let trail_len = self.trail.len();
             self.refute_on_trail(instruction, condition, run);
@@ -546,7 +555,9 @@ impl<'a> Flow<'a> {
     }
 
     fn leaves_extent(&self, run: &Run, target: u64) -> bool {
-        self.outside_extent(run.owner, target) == Some(true)
+        self.outside_extent(run.owner, target)
+            .or_else(|| self.outside_range_of(run.current, target))
+            == Some(true)
             && !self.inside_known_range(target)
             && !self.starts_attached(target)
     }

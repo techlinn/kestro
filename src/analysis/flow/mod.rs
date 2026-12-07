@@ -49,7 +49,7 @@ use crate::analysis::flow::machine_state::{HandlerKind, MachineState};
 use crate::analysis::pairs::{PairMarks, Pairs};
 use crate::analysis::xrefs::{KINDS, ReferenceTable};
 use crate::loader::Program;
-use crate::loader::{Bitness, Image};
+use crate::loader::{Bitness, FileFormat, Image};
 
 const LONGEST_TRACKED_RUN: usize = 1024;
 const TRAIL_WINDOW: usize = 1024;
@@ -364,6 +364,32 @@ impl<'a> Flow<'a> {
             .take_while(|root| root.address == entry)
             .filter_map(|root| root.end)
             .max()
+    }
+
+    fn outside_range_of(&self, site: u64, target: u64) -> Option<bool> {
+        if self.program.format != FileFormat::Pe {
+            return None;
+        }
+        let roots = &self.program.roots;
+        let after = roots.partition_point(|root| root.address <= site);
+        let mut low = None;
+        for root in roots[..after].iter().rev().take(NEAREST_RANGES) {
+            match root.end {
+                Some(end) if site < end => return Some(target < root.address || target >= end),
+                Some(end) => low = low.max(Some(end)),
+                None => {}
+            }
+        }
+        let complete =
+            self.program.format == FileFormat::Pe && self.image.bitness == Bitness::Bits64;
+        if !complete {
+            return None;
+        }
+        let high = roots[after..]
+            .iter()
+            .find(|root| root.end.is_some())?
+            .address;
+        Some(target < low? || target >= high)
     }
 
     fn outside_extent(&self, owner: u32, target: u64) -> Option<bool> {

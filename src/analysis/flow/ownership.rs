@@ -1,10 +1,10 @@
-use iced_x86::FlowControl;
+use iced_x86::{FlowControl, Mnemonic, OpKind};
 
 use crate::analysis::code_map::{Evidence, Flag, NO_OWNER, Place, PlaceBits};
 use crate::analysis::flow::Flow;
 use crate::analysis::hashing::{FastMap, FastSet};
 use crate::analysis::xrefs::Reference;
-use crate::loader::{Bitness, RootKind, narrow_text};
+use crate::loader::{Bitness, FileFormat, RootKind, narrow_text};
 
 const MOST_STRING_REFERENCES: usize = 1_000_000;
 
@@ -35,6 +35,14 @@ impl Flow<'_> {
             .zip(0..)
             .filter(|&(entry, _)| self.walked_entry(entry))
             .collect();
+        entries.sort_unstable();
+        for target in self.thunk_targets(&entries) {
+            let id = self.calls.function_id(target);
+            if id != NO_OWNER {
+                self.map.set_at(self.image, target, Flag::FunctionEntry);
+                entries.push((target, id));
+            }
+        }
         entries.sort_unstable();
         for &(pad, function) in &self.program.attached {
             self.edges.push(function, pad);
@@ -101,6 +109,39 @@ impl Flow<'_> {
             .collect();
         shared.dedup();
         shared
+    }
+
+    fn thunk_targets(&mut self, entries: &[(u64, u32)]) -> Vec<u64> {
+        if self.program.format != FileFormat::Pe {
+            return Vec::new();
+        }
+        let mode = self.image.bitness;
+        let jumps: Vec<(u64, u64)> = entries
+            .iter()
+            .filter_map(|&(entry, _)| Some((entry, self.decoding.decode(mode, entry)?)))
+            .filter(|(_, instruction)| {
+                instruction.mnemonic() == Mnemonic::Jmp
+                    && matches!(
+                        instruction.op0_kind(),
+                        OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
+                    )
+            })
+            .map(|(entry, instruction)| (entry, instruction.near_branch_target()))
+            .collect();
+        let mut targets: Vec<u64> = jumps
+            .into_iter()
+            .filter(|&(entry, target)| target != entry)
+            .map(|(_, target)| target)
+            .filter(|&target| {
+                entries
+                    .binary_search_by_key(&target, |entry| entry.0)
+                    .is_err()
+            })
+            .filter(|&target| self.starts_instruction(target))
+            .collect();
+        targets.sort_unstable();
+        targets.dedup();
+        targets
     }
 
     fn is_established(&self, entry: u64) -> bool {
@@ -218,6 +259,9 @@ impl Flow<'_> {
         }
         if kinds.contains(&RootKind::UnwindPart) {
             return Some(false);
+        }
+        if self.program.format == FileFormat::Pe {
+            return None;
         }
         kinds.contains(&RootKind::UnwindStart).then_some(true)
     }
