@@ -58,13 +58,13 @@ Common objdump flags work too, combined ones like `-drw` included. Output is col
 | `--json` | write JSON |
 | `--jsonl` | write JSON Lines: a header object, then one object per listing line or function, streamed |
 | `--raw <32\|64>` | treat the file as raw code of that bitness (objdump's --target=binary with -m i386 or -m i386:x86-64 also works; -b stays the short form of --bytes) |
-| `--scan <pattern> find a pattern in the code sections of the file and` | print address, RVA and file offset of each hit |
+| `--scan <pattern>` | find a pattern in the code sections of the file and print address, RVA and file offset of each hit |
 | `--mask <mask>` | the x and ? mask of a C string or byte array pattern |
 | `--classes` | print each byte of a function's instructions with its class: opcode, register field, branch, address, and the masked bytes a pattern would use |
 | `--make-pattern` | print the shortest pattern that matches only the given function's code in the file |
 | `--diff` | compare two builds: list the functions that changed, were renamed, removed or added, matched by name and then by code with addresses masked |
 | `--reference-pattern` | a pattern over code that calls or addresses the function, with the numbers that resolve the target |
-| `--against <file> with --make-pattern`, `test the pattern on another` | build; give it again for more builds |
+| `--against <file>` | with --make-pattern, test the pattern on another build; give it again for more builds |
 | `--corpus <dir>` | with --scan or --make-pattern, scan every file under the folder with 4 workers and list the files that match; --scan then needs no file of its own (run kestro under nice for low priority) |
 | `--targets <file>` | with --make-pattern, make a pattern for every name or address in the file, one per line, as CSV or JSON |
 | `--scan-list <file>` | scan for every pattern in the file, one name and pattern per line, as CSV or JSON |
@@ -74,7 +74,7 @@ Common objdump flags work too, combined ones like `-drw` included. Output is col
 | `--base <addr>` | load address of a raw file (default 0) |
 | `--hex <bytes>` | decode these bytes in place of a file, as 64-bit code unless --raw 32 is given, in any form --pattern reads |
 | `--start-address <addr>`, `--stop-address <addr>` | list only the code from one address up to another |
-| `-j`, `--section <name> list only one section` |  |
+| `-j`, `--section <name>` | list only one section |
 | `--amd` | decode as an AMD CPU does (default is Intel) |
 | `--no-pager` | never page the output |
 | `--color[=WHEN]` | colour the listing: always, auto or never (default auto, which honours NO_COLOR, CLICOLOR_FORCE and CLICOLOR=0); --color alone means always |
