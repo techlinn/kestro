@@ -1,3 +1,7 @@
+mod common_marks;
+mod pages;
+
+use crate::analysis::code_map::pages::{Page, Palette};
 use crate::loader::Image;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -70,7 +74,7 @@ const SHARED_CHUNK: u32 = 1 << 31;
 
 struct SpanMarks {
     len: usize,
-    pages: Vec<Option<Box<[u16]>>>,
+    pages: Vec<Option<Page>>,
     owners: Option<ChunkOwners>,
 }
 
@@ -156,6 +160,7 @@ impl Place {
 
 pub(super) struct CodeMap {
     spans: Vec<SpanMarks>,
+    palette: Palette,
     journal: Option<MapJournal>,
     spare: MapJournal,
     flooded: Option<PlaceBits>,
@@ -215,6 +220,7 @@ impl CodeMap {
             .collect();
         CodeMap {
             spans,
+            palette: Palette::new(),
             journal: None,
             spare: MapJournal::default(),
             flooded: None,
@@ -305,8 +311,9 @@ impl CodeMap {
         while offset < last {
             let page_end = ((offset >> PAGE_BITS) + 1) << PAGE_BITS;
             let stop = page_end.min(last);
-            let page = span.pages[offset >> PAGE_BITS].as_deref();
-            if page.is_some_and(|page| starts_within(page, offset, stop)) {
+            let range = (offset & (PAGE_BYTES - 1))..((stop - 1) & (PAGE_BYTES - 1)) + 1;
+            let page = span.pages[offset >> PAGE_BITS].as_ref();
+            if page.is_some_and(|page| page.any_in(&self.palette, range, is_start)) {
                 return true;
             }
             offset = stop;
@@ -335,7 +342,7 @@ impl CodeMap {
             .collect();
         for (index, span) in self.spans.iter().enumerate() {
             let pages = span.pages.iter().enumerate();
-            for (page_index, page) in pages.filter_map(|(at, page)| Some((at, page.as_deref()?))) {
+            for (page_index, page) in pages.filter_map(|(at, page)| Some((at, page.as_ref()?))) {
                 let start = image.spans()[index].start + (page_index << PAGE_BITS) as u64;
                 self.count_page(index, page_index << PAGE_BITS, start, page, &mut owned);
             }
@@ -348,19 +355,17 @@ impl CodeMap {
         span: usize,
         first: usize,
         start: u64,
-        page: &[u16],
+        page: &Page,
         owned: &mut [OwnedCode],
     ) {
-        for (step, &mark) in page.iter().enumerate() {
-            if Evidence::from_bits(mark >> START_SHIFT) == Evidence::None {
-                continue;
-            }
+        let len = self.spans[span].len - first;
+        let visit = |step: usize, mark: u16| {
             let id = self.owner(Place {
                 span,
                 offset: first + step,
             });
             let Some(code) = owned.get_mut(id as usize) else {
-                continue;
+                return;
             };
             let len = u64::from(mark & LEN_MASK);
             let address = start + step as u64;
@@ -368,7 +373,8 @@ impl CodeMap {
             if (code.start..code.limit).contains(&address) {
                 code.end = code.end.max(address + len);
             }
-        }
+        };
+        page.each_matching(&self.palette, len, (is_start, visit));
     }
 
     pub(super) fn marks(&self, place: Place) -> Marks {
@@ -379,10 +385,11 @@ impl CodeMap {
         Marks(self.mark_at(image, address))
     }
 
+    #[inline]
     fn mark(&self, place: Place) -> u16 {
         let span = &self.spans[place.span];
         match span.pages.get(place.offset >> PAGE_BITS) {
-            Some(Some(page)) => page[place.offset & (PAGE_BYTES - 1)],
+            Some(Some(page)) => page.get(&self.palette, page_index_of(place.offset)),
             _ => 0,
         }
     }
@@ -391,16 +398,21 @@ impl CodeMap {
         Place::at(image, address).map_or(0, |place| self.mark(place))
     }
 
+    #[inline]
     fn update(&mut self, place: Place, change: impl FnOnce(u16) -> u16) {
         let span = &mut self.spans[place.span];
         let page_index = place.offset >> PAGE_BITS;
-        let page_len = (span.len - (page_index << PAGE_BITS)).min(PAGE_BYTES);
-        let page =
-            span.pages[page_index].get_or_insert_with(|| vec![0; page_len].into_boxed_slice());
-        let mark = &mut page[place.offset & (PAGE_BYTES - 1)];
-        let old = *mark;
-        *mark = change(old);
-        if let (true, Some(journal)) = (*mark != old, &mut self.journal) {
+        let Some(page) = page_slot(&mut span.pages[page_index]) else {
+            return;
+        };
+        let index = page_index_of(place.offset);
+        let old = page.get(&self.palette, index);
+        let new = change(old);
+        if new == old {
+            return;
+        }
+        page.put(&mut self.palette, index, new);
+        if let Some(journal) = &mut self.journal {
             journal.marks.push((place, old));
         }
     }
@@ -420,7 +432,15 @@ impl CodeMap {
     }
 
     pub(super) fn set(&mut self, place: Place, flag: Flag) {
-        self.update(place, |mark| mark | flag.bit());
+        let span = &mut self.spans[place.span];
+        let Some(page) = page_slot(&mut span.pages[place.offset >> PAGE_BITS]) else {
+            return;
+        };
+        let index = page_index_of(place.offset);
+        let changed = page.set_flag(&mut self.palette, index, (flag as usize, flag.bit()));
+        if let (Some(old), Some(journal)) = (changed, &mut self.journal) {
+            journal.marks.push((place, old));
+        }
     }
 
     pub(super) fn set_at(&mut self, image: &Image, address: u64, flag: Flag) {
@@ -454,8 +474,8 @@ impl CodeMap {
             offset,
         });
         starts.rev().find(|&start| {
-            self.start_evidence(start) != Evidence::None
-                && start.offset + self.instruction_len(start) == place.offset
+            let mark = self.mark(start);
+            is_start(mark) && start.offset + usize::from(mark & LEN_MASK) == place.offset
         })
     }
 
@@ -466,24 +486,26 @@ impl CodeMap {
             offset,
         });
         starts.into_iter().find(|&start| {
-            self.start_evidence(start) != Evidence::None
-                && start.offset + self.instruction_len(start) > place.offset
+            let mark = self.mark(start);
+            is_start(mark) && start.offset + usize::from(mark & LEN_MASK) > place.offset
         })
     }
 
     pub(super) fn strongest_overlap(&self, place: Place, len: usize) -> Evidence {
         let end = (place.offset + len).min(self.spans[place.span].len);
         let covering = Evidence::from_bits(self.mark(place) >> COVER_SHIFT);
-        let inner = (place.offset + 1..end)
-            .map(|offset| {
-                inner_evidence(self.mark(Place {
-                    span: place.span,
-                    offset,
-                }))
-            })
-            .max();
-
-        covering.max(inner.unwrap_or(Evidence::None))
+        let mut strongest = covering;
+        let mut offset = place.offset + 1;
+        while offset < end {
+            let stop = end.min(((offset >> PAGE_BITS) + 1) << PAGE_BITS);
+            if let Some(Some(page)) = self.spans[place.span].pages.get(offset >> PAGE_BITS) {
+                let inner = (offset..stop)
+                    .map(|at| inner_evidence(page.get(&self.palette, page_index_of(at))));
+                strongest = strongest.max(inner.max().unwrap_or(Evidence::None));
+            }
+            offset = stop;
+        }
+        strongest
     }
 
     pub(super) fn record_instruction(
@@ -501,16 +523,10 @@ impl CodeMap {
         self.update(place, |start| {
             (start & !(LEN_MASK | (3 << START_SHIFT))) | start_bits
         });
-        for offset in place.offset + 1..end {
-            let inner = Place {
-                span: place.span,
-                offset,
-            };
-            self.update(inner, |mark| {
-                let covered = Evidence::from_bits(mark >> COVER_SHIFT).max(evidence);
-                (mark & !(3 << COVER_SHIFT)) | ((covered as u16) << COVER_SHIFT)
-            });
-        }
+        self.update_run(place.span, place.offset + 1..end, |mark| {
+            let covered = Evidence::from_bits(mark >> COVER_SHIFT).max(evidence);
+            (mark & !(3 << COVER_SHIFT)) | ((covered as u16) << COVER_SHIFT)
+        });
 
         self.set_owner(place, owner);
     }
@@ -522,12 +538,58 @@ impl CodeMap {
         self.update(place, |mark| {
             mark & !(LEN_MASK | (3 << START_SHIFT) | PER_INSTRUCTION)
         });
-        for offset in place.offset + 1..end {
-            let inner = Place {
-                span: place.span,
-                offset,
-            };
-            self.update(inner, |mark| mark & !(3 << COVER_SHIFT));
+        self.update_run(place.span, place.offset + 1..end, |mark| {
+            mark & !(3 << COVER_SHIFT)
+        });
+    }
+
+    fn update_run(
+        &mut self,
+        span: usize,
+        run: std::ops::Range<usize>,
+        change: impl Fn(u16) -> u16,
+    ) {
+        let mut offset = run.start;
+        while offset < run.end {
+            let page_index = offset >> PAGE_BITS;
+            let stop = run.end.min((page_index + 1) << PAGE_BITS);
+            if let Some(page) = page_slot(&mut self.spans[span].pages[page_index]) {
+                let journal = self.journal.as_mut();
+                change_page(
+                    (page, &mut self.palette),
+                    journal,
+                    (span, offset..stop),
+                    &change,
+                );
+            }
+            offset = stop;
+        }
+    }
+}
+
+fn page_slot(slot: &mut Option<Page>) -> Option<&mut Page> {
+    if slot.is_none() {
+        *slot = Page::new();
+    }
+    slot.as_mut()
+}
+
+fn change_page(
+    (page, palette): (&mut Page, &mut Palette),
+    mut journal: Option<&mut MapJournal>,
+    (span, run): (usize, std::ops::Range<usize>),
+    change: &impl Fn(u16) -> u16,
+) {
+    for offset in run {
+        let index = page_index_of(offset);
+        let old = page.get(palette, index);
+        let new = change(old);
+        if new == old {
+            continue;
+        }
+        page.put(palette, index, new);
+        if let Some(journal) = journal.as_deref_mut() {
+            journal.marks.push((Place { span, offset }, old));
         }
     }
 }
@@ -536,8 +598,10 @@ fn inner_evidence(mark: u16) -> Evidence {
     Evidence::from_bits(mark >> START_SHIFT).max(Evidence::from_bits(mark >> COVER_SHIFT))
 }
 
-fn starts_within(page: &[u16], offset: usize, stop: usize) -> bool {
-    page[offset & (PAGE_BYTES - 1)..=(stop - 1) & (PAGE_BYTES - 1)]
-        .iter()
-        .any(|&mark| Evidence::from_bits(mark >> START_SHIFT) != Evidence::None)
+fn page_index_of(offset: usize) -> u16 {
+    u16::try_from(offset & (PAGE_BYTES - 1)).unwrap_or(0)
+}
+
+fn is_start(mark: u16) -> bool {
+    Evidence::from_bits(mark >> START_SHIFT) != Evidence::None
 }

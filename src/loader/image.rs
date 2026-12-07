@@ -79,6 +79,8 @@ pub(crate) struct Image {
     backed_left: u64,
     span_pages: Option<PageIndex>,
     region_pages: Option<PageIndex>,
+    widest_span: usize,
+    widest_region: usize,
 }
 
 impl Image {
@@ -99,6 +101,8 @@ impl Image {
             backed_left: budget.saturating_mul(2),
             span_pages: None,
             region_pages: None,
+            widest_span: usize::MAX,
+            widest_region: usize::MAX,
         }
     }
 
@@ -219,6 +223,8 @@ impl Image {
     fn forget_pages(&mut self) {
         self.span_pages = None;
         self.region_pages = None;
+        self.widest_span = usize::MAX;
+        self.widest_region = usize::MAX;
     }
 
     pub(super) fn index_pages(&mut self) {
@@ -226,6 +232,22 @@ impl Image {
         let regions = self.regions.iter().map(|region| region.start).collect();
         self.span_pages = PageIndex::build(spans, self.file_len);
         self.region_pages = PageIndex::build(regions, self.file_len);
+        self.widest_span = (0..self.spans.len())
+            .max_by_key(|&index| (self.spans[index].backed_len(), usize::MAX - index))
+            .unwrap_or(usize::MAX);
+        let disjoint = self
+            .regions
+            .windows(2)
+            .all(|pair| pair[0].end <= pair[1].start);
+        self.widest_region = (0..self.regions.len())
+            .filter(|_| disjoint)
+            .max_by_key(|&index| {
+                (
+                    self.regions[index].end - self.regions[index].start,
+                    usize::MAX - index,
+                )
+            })
+            .unwrap_or(usize::MAX);
     }
 
     fn span_at_or_before(&self, address: u64) -> Option<usize> {
@@ -238,7 +260,14 @@ impl Image {
         }
     }
 
+    #[inline]
     pub(crate) fn span_index(&self, address: u64) -> Option<usize> {
+        if let Some(widest) = self.spans.get(self.widest_span)
+            && widest.start <= address
+            && address < widest.backed_end()
+        {
+            return Some(self.widest_span);
+        }
         let index = self.span_at_or_before(address)?;
         (address < self.spans[index].backed_end()).then_some(index)
     }
@@ -299,7 +328,14 @@ impl Image {
         self.span_index(address).is_some()
     }
 
+    #[inline]
     pub(crate) fn region_at(&self, address: u64) -> Option<&Region> {
+        if let Some(widest) = self.regions.get(self.widest_region)
+            && widest.start <= address
+            && address < widest.end
+        {
+            return Some(widest);
+        }
         let index = match &self.region_pages {
             Some(pages) => pages.last_start_at_or_before(address),
             None => self
