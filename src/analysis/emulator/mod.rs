@@ -4,6 +4,7 @@ mod exceptions;
 mod execute;
 mod extended;
 mod handler;
+mod linux;
 mod machine;
 mod memory;
 mod models;
@@ -17,9 +18,10 @@ use std::collections::BTreeSet;
 
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 
-use crate::analysis::emulator::calls::{Loader, system_call};
+use crate::analysis::emulator::calls::Loader;
 use crate::analysis::emulator::exceptions::{ACCESS_VIOLATION, HANDLER_RETURN, raise, resume};
 use crate::analysis::emulator::execute::{Flow, execute};
+use crate::analysis::emulator::linux::system_call;
 use crate::analysis::emulator::machine::{Machine, OUTSIDE, mask};
 use crate::loader::{Bitness, Image};
 
@@ -51,6 +53,7 @@ pub(crate) enum Halt {
     Exception(u64),
     Repeats(u64),
     Memory(Option<u64>),
+    Signal(&'static str),
 }
 
 pub(crate) struct EmulatedRun {
@@ -113,7 +116,7 @@ pub(crate) fn emulate(image: &Image, starts: &[u64], calls: &ModelledCalls<'_>) 
     let mut runs = Vec::new();
     let arguments = calls.entry_arguments();
     for &start in before {
-        if machine.call_with(start, &arguments, OUTSIDE).is_some() {
+        if begin(&mut machine, calls, start, &arguments).is_some() {
             runs.push(run(
                 &mut machine,
                 &mut loader,
@@ -122,7 +125,7 @@ pub(crate) fn emulate(image: &Image, starts: &[u64], calls: &ModelledCalls<'_>) 
             ));
         }
     }
-    if machine.call_with(last, &arguments, OUTSIDE).is_none() {
+    if begin(&mut machine, calls, last, &arguments).is_none() {
         return Emulation::default();
     }
     runs.push(run(&mut machine, &mut loader, &mut executed, BUDGET));
@@ -143,6 +146,18 @@ pub(crate) fn emulate(image: &Image, starts: &[u64], calls: &ModelledCalls<'_>) 
         layers: layers(&machine, &loader, &walked, &executed),
         runs,
     }
+}
+
+fn begin(
+    machine: &mut Machine<'_>,
+    calls: &ModelledCalls<'_>,
+    start: u64,
+    arguments: &[u64],
+) -> Option<()> {
+    if machine.system_v && calls.entry == Some(start) {
+        return linux::start(machine, start);
+    }
+    machine.call_with(start, arguments, OUTSIDE)
 }
 
 fn run(
@@ -210,6 +225,14 @@ pub(crate) fn return_site(image: &Image, callee: u64, back: u64) -> Option<u64> 
     None
 }
 
+fn system_trap(machine: &Machine<'_>, instruction: &Instruction) -> bool {
+    let gate = instruction.mnemonic() == Mnemonic::Int
+        && instruction.immediate8() == 0x80
+        && !machine.windows
+        && machine.mode == Bitness::Bits32;
+    instruction.mnemonic() == Mnemonic::Syscall || gate
+}
+
 fn known_code(machine: &Machine<'_>, target: u64) -> bool {
     let image = machine.memory.image();
     let page = target & !0xfff;
@@ -241,6 +264,10 @@ fn step(
     loader: &mut Loader,
     executed: &mut BTreeSet<u64>,
 ) -> Option<()> {
+    if machine.memory.guarded(machine.ip) {
+        machine.memory.fault.set(Some(machine.ip));
+        return exception(machine, false);
+    }
     let Some((instruction, _)) = decode_at(machine, machine.ip) else {
         machine.halt = Some(Halt::Undecodable);
         return None;
@@ -253,7 +280,7 @@ fn step(
     let next = instruction.next_ip() & mask(machine.width());
     let flow = match execute(machine, &instruction) {
         Some(flow) => flow,
-        None if instruction.mnemonic() == Mnemonic::Syscall => {
+        None if system_trap(machine, &instruction) => {
             system_call(machine)?;
             Flow::Next
         }
@@ -295,6 +322,9 @@ fn exception(machine: &mut Machine<'_>, segment: bool) -> Option<()> {
         .or_else(|| null_page.then_some(ACCESS_VIOLATION));
     if let Some(code) = code {
         let at = machine.ip;
+        if machine.system_v {
+            return linux::deliver(machine, code);
+        }
         if raise(machine, code, at).is_some() {
             machine.memory.fault.set(None);
             return Some(());

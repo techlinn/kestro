@@ -1,4 +1,5 @@
 use crate::analysis::emulator::calls::{Loader, argument, text};
+use crate::analysis::emulator::linux::{record_action, record_handler};
 use crate::analysis::emulator::machine::{Machine, mask};
 use crate::analysis::emulator::process::{ids, process_heap};
 use crate::analysis::emulator::queries::query;
@@ -15,9 +16,16 @@ const COMMAND_LINE: &str = "program.exe";
 pub(super) enum Outcome {
     Value(u64),
     Exit,
+    Enter(u64, Vec<u64>),
 }
 
 pub(super) fn model(loader: &mut Loader, machine: &mut Machine<'_>, name: &str) -> Option<Outcome> {
+    if name == "__libc_start_main" {
+        return start_main(machine);
+    }
+    if let Some(value) = signals(machine, name) {
+        return Some(Outcome::Value(value));
+    }
     let wide = name.ends_with('W');
     let base = name.trim_end_matches(['A', 'W']);
     let value = modules(loader, machine, base, wide)
@@ -30,6 +38,31 @@ pub(super) fn model(loader: &mut Loader, machine: &mut Machine<'_>, name: &str) 
         return Some(Outcome::Value(value));
     }
     exits(base).then_some(Outcome::Exit)
+}
+
+fn signals(machine: &mut Machine<'_>, name: &str) -> Option<u64> {
+    let (signal, second) = (argument(machine, 0)?, argument(machine, 1)?);
+    match name {
+        "signal" | "bsd_signal" | "sysv_signal" | "__sysv_signal" => {
+            Some(record_handler(machine, signal, second))
+        }
+        "sigaction" | "__sigaction" => {
+            record_action(machine, signal, second)?;
+            Some(0)
+        }
+        _ => None,
+    }
+}
+
+fn start_main(machine: &Machine<'_>) -> Option<Outcome> {
+    let (main, count, vector) = (
+        argument(machine, 0)?,
+        argument(machine, 1)?,
+        argument(machine, 2)?,
+    );
+    let word = u64::try_from(machine.word()).ok()?;
+    let environment = vector.checked_add(count.checked_add(1)?.checked_mul(word)?)?;
+    Some(Outcome::Enter(main, vec![count, vector, environment]))
 }
 
 fn enumeration(name: &str) -> Option<u64> {

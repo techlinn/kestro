@@ -76,6 +76,7 @@ pub(super) struct DynamicSymbol<'i> {
     pub(super) value: u64,
     pub(super) defined: bool,
     pub(super) is_function: bool,
+    pub(super) weak: bool,
 }
 
 struct RelocTable {
@@ -241,6 +242,7 @@ pub(super) fn dynamic_symbol<'i>(
         value,
         defined: section != 0,
         is_function: kind == 2 || kind == 10,
+        weak: info >> 4 == 2,
     })
 }
 
@@ -501,6 +503,9 @@ fn apply_one(
                 .unwrap_or(&[]),
         );
         let name = versioned_name(&program.image, dynamic, reloc.symbol, name);
+        if symbol.weak && !name.contains('@') {
+            program.weak_imports.push(reloc.slot);
+        }
         program.imports.push(Import {
             slot: reloc.slot,
             name,

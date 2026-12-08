@@ -50,6 +50,10 @@ pub(super) struct Machine<'a> {
     pub(super) dispatching: Option<u64>,
     pub(super) entries: std::collections::BTreeSet<u64>,
     pub(super) files: Vec<Vec<u8>>,
+    pub(super) system_v: bool,
+    pub(super) windows: bool,
+    pub(super) program_break: u64,
+    pub(super) signals: Vec<(u64, u64)>,
 }
 
 impl<'a> Machine<'a> {
@@ -71,6 +75,10 @@ impl<'a> Machine<'a> {
             dispatching: None,
             entries: std::collections::BTreeSet::new(),
             files: Vec::new(),
+            system_v: false,
+            windows: false,
+            program_break: 0,
+            signals: Vec::new(),
         };
         machine.registers[4] = stack_top(mode);
         machine.push(back)?;
@@ -125,11 +133,15 @@ impl<'a> Machine<'a> {
 
     pub(super) fn address(&self, instruction: &Instruction, operand: u32) -> Option<u64> {
         let segment = instruction.memory_segment();
-        let base = match (segment, self.mode) {
-            (Register::FS, Bitness::Bits32) | (Register::GS, Bitness::Bits64) => {
-                self.thread_block?
-            }
-            (Register::FS | Register::GS, _) => return None,
+        let wide = self.mode == Bitness::Bits64;
+        let thread = match segment {
+            Register::FS => wide == self.system_v,
+            Register::GS => wide != self.system_v,
+            _ => false,
+        };
+        let base = match segment {
+            Register::FS | Register::GS if thread => self.thread_block?,
+            Register::FS | Register::GS => return None,
             _ => 0,
         };
         let address = instruction.virtual_address(operand, 0, |register, _, _| {

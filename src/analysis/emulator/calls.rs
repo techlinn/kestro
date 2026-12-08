@@ -2,8 +2,8 @@ use iced_x86::Register;
 
 use crate::analysis::emulator::Halt;
 use crate::analysis::emulator::apis::{Cleanup, Returns, exports, lookup, module_key};
+use crate::analysis::emulator::linux::{STACK_SPAN, thread_storage};
 use crate::analysis::emulator::machine::{Machine, mask};
-use crate::analysis::emulator::memory::stack_window;
 use crate::analysis::emulator::models::{Outcome, model};
 use crate::analysis::emulator::process::{Module, environment, module_image};
 use crate::analysis::hashing::FastMap;
@@ -21,10 +21,16 @@ const SYSTEM_MODULES: [&str; 3] = ["ntdll.dll", "kernel32.dll", "kernelbase.dll"
 const SCRATCH: u64 = 0x10_0000;
 const PROCESS_ATTACH: u64 = 1;
 const TOKEN_SPAN: u64 = 0x10_0000;
+const MICROSOFT: [Register; 4] = [Register::RCX, Register::RDX, Register::R8, Register::R9];
+const SYSTEM_V: [Register; 6] = [
+    Register::RDI,
+    Register::RSI,
+    Register::RDX,
+    Register::RCX,
+    Register::R8,
+    Register::R9,
+];
 const SCRATCH_CELL: u64 = 0x1000;
-// descriptors 0 to 2 are the standard streams
-const FIRST_FILE: u64 = 3;
-const LARGEST_FILE: usize = 0x800_0000;
 
 fn token_bases(mode: Bitness) -> (u64, u64) {
     match mode {
@@ -35,8 +41,11 @@ fn token_bases(mode: Bitness) -> (u64, u64) {
 
 pub(crate) struct ModelledCalls<'p> {
     imports: Vec<(u64, &'p str)>,
+    weak: &'p [u64],
     windows: bool,
+    linux: bool,
     image: (u64, u64),
+    pub(super) entry: Option<u64>,
 }
 
 impl ModelledCalls<'_> {
@@ -59,8 +68,11 @@ impl<'p> ModelledCalls<'p> {
         let base = program.image.base;
         ModelledCalls {
             imports,
+            weak: &program.weak_imports,
             windows: program.format == FileFormat::Pe,
+            linux: program.format == FileFormat::Elf,
             image: (base, program.image.mapped_end().saturating_sub(base)),
+            entry: program.entry,
         }
     }
 }
@@ -90,6 +102,9 @@ impl Loader {
             threads: Vec::new(),
             scratch: None,
         };
+        machine.system_v = calls.linux;
+        machine.windows = calls.windows;
+        machine.memory.guard_null(calls.linux || calls.windows);
         let tokens = token_bases(loader.mode).1;
         for page in (tokens..tokens + TOKEN_SPAN).step_by(0x1000) {
             machine.memory.fresh.insert(page);
@@ -97,7 +112,12 @@ impl Loader {
         let word = machine.word();
         for &(slot, name) in &calls.imports {
             let token = loader.procedure_token(name);
-            machine.memory.write(slot, word, token, slot)?;
+            let value = if calls.weak.contains(&slot) { 0 } else { token };
+            machine.memory.write(slot, word, value, slot)?;
+        }
+        if machine.system_v {
+            machine.memory.widen_stack(STACK_SPAN);
+            thread_storage(machine)?;
         }
         if calls.windows {
             loader.windows_process(machine, calls.image)?;
@@ -148,9 +168,29 @@ impl Loader {
             base: module.base,
             size: module.size,
         }));
-        let at = stack_window(machine.mode).0 - ENVIRONMENT_GAP;
+        let at = machine.memory.stack_window().0 - ENVIRONMENT_GAP;
         machine.memory.reserve(at, ENVIRONMENT);
         machine.thread_block = Some(environment(machine, &listed, at)?);
+        Some(())
+    }
+
+    fn enter(&mut self, machine: &mut Machine<'_>, target: u64, arguments: &[u64]) -> Option<()> {
+        let exit = self.procedure_token("libc.so.6!exit");
+        let word = u64::try_from(machine.word()).ok()?;
+        if machine.mode == Bitness::Bits64 {
+            for (&register, &value) in SYSTEM_V.iter().zip(arguments) {
+                machine.set(register, value)?;
+            }
+            machine.registers[4] &= !0xf;
+        } else {
+            let used = word * u64::try_from(arguments.len()).ok()?;
+            machine.registers[4] = ((machine.registers[4] - used) & !0xf) + used;
+            for &value in arguments.iter().rev() {
+                machine.push(value)?;
+            }
+        }
+        machine.push(exit)?;
+        machine.ip = target;
         Some(())
     }
 
@@ -245,6 +285,7 @@ impl Loader {
         let cleanup = match (machine.mode, api) {
             (Bitness::Bits64, _) => Cleanup::Caller,
             (Bitness::Bits32, Some(api)) => api.cleanup,
+            (Bitness::Bits32, None) if machine.system_v => Cleanup::Caller,
             (Bitness::Bits32, None) => {
                 machine.halt = Some(Halt::Unmodelled(procedure));
                 return None;
@@ -252,6 +293,9 @@ impl Loader {
         };
         let result = match model(self, machine, bare_import(&procedure)) {
             Some(Outcome::Value(value)) => value,
+            Some(Outcome::Enter(target, arguments)) => {
+                return self.enter(machine, target, &arguments);
+            }
             Some(Outcome::Exit) => {
                 machine.halt = Some(Halt::Exited(procedure));
                 return None;
@@ -271,84 +315,25 @@ impl Loader {
     }
 }
 
-pub(super) fn system_call(machine: &mut Machine<'_>) -> Option<()> {
-    if machine.mode != Bitness::Bits64 {
-        return None;
-    }
-    let number = machine.registers[0];
-    let named = file_index(machine, machine.get(Register::RDI)?).is_some();
-    let result = match number {
-        1 if named => write_file(machine)?,
-        3 if named => 0,
-        9 => map(machine)?,
-        10 | 11 => 0,
-        319 => {
-            let descriptor = FIRST_FILE.checked_add(u64::try_from(machine.files.len()).ok()?)?;
-            machine.files.push(Vec::new());
-            descriptor
-        }
-        _ => {
-            machine.halt = Some(Halt::Unmodelled(format!("system call {number}")));
-            return None;
-        }
-    };
-    machine.registers[0] = result;
-    Some(())
-}
-
-fn file_index(machine: &Machine<'_>, descriptor: u64) -> Option<usize> {
-    let index = usize::try_from(descriptor.checked_sub(FIRST_FILE)?).ok()?;
-    (index < machine.files.len()).then_some(index)
-}
-
-fn write_file(machine: &mut Machine<'_>) -> Option<u64> {
-    let index = file_index(machine, machine.get(Register::RDI)?)?;
-    let (buffer, count) = (machine.get(Register::RSI)?, machine.get(Register::RDX)?);
-    let total = machine.files.get(index)?.len();
-    if total.checked_add(usize::try_from(count).ok()?)? > LARGEST_FILE {
-        return None;
-    }
-    let bytes = (0..count)
-        .map(|offset| machine.memory.byte(buffer.wrapping_add(offset)))
-        .collect::<Option<Vec<u8>>>()?;
-    machine.files.get_mut(index)?.extend(bytes);
-    Some(count)
-}
-
-fn map(machine: &mut Machine<'_>) -> Option<u64> {
-    let size = machine.get(Register::RSI)?;
-    let start = machine.memory.allocate(size)?;
-    let Some(index) = file_index(machine, machine.get(Register::R8)?) else {
-        return Some(start);
-    };
-    let offset = usize::try_from(machine.get(Register::R9)?).ok()?;
-    let bytes: Vec<u8> = machine
-        .files
-        .get(index)?
-        .iter()
-        .skip(offset)
-        .take(usize::try_from(size).ok()?)
-        .copied()
-        .collect();
-    machine.memory.fill(start, &bytes, machine.ip)?;
-    Some(start)
-}
-
 pub(super) fn argument(machine: &Machine<'_>, index: u64) -> Option<u64> {
-    match machine.mode {
-        Bitness::Bits32 => machine
+    if machine.mode == Bitness::Bits32 {
+        return machine
             .memory
-            .read(machine.registers[4].wrapping_add(index * 4), 4),
-        Bitness::Bits64 => {
-            let register = [Register::RCX, Register::RDX, Register::R8, Register::R9];
-            match register.get(usize::try_from(index).ok()?) {
-                Some(&register) => machine.get(register),
-                None => machine
-                    .memory
-                    .read(machine.registers[4].wrapping_add(0x20 + (index - 4) * 8), 8),
-            }
-        }
+            .read(machine.registers[4].wrapping_add(index * 4), 4);
     }
+    let (registers, stacked) = if machine.system_v {
+        (&SYSTEM_V[..], 0)
+    } else {
+        (&MICROSOFT[..], 0x20)
+    };
+    if let Some(&register) = registers.get(usize::try_from(index).ok()?) {
+        return machine.get(register);
+    }
+    let skipped = u64::try_from(registers.len()).ok()?;
+    let at = stacked + (index - skipped) * 8;
+    machine
+        .memory
+        .read(machine.registers[4].wrapping_add(at), 8)
 }
 
 pub(super) fn text(machine: &Machine<'_>, address: u64, wide: bool) -> Option<String> {

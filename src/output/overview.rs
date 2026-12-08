@@ -124,6 +124,7 @@ fn outcome(run: &EmulatedRun) -> String {
             format!("stopped at {at:#x}: touches unmapped memory at {address:#x}")
         }
         Halt::Memory(None) => format!("stopped at {at:#x}: an operand could not be evaluated"),
+        Halt::Signal(name) => format!("stopped at {at:#x}: raises {name} with no handler"),
     }
 }
 
@@ -141,6 +142,7 @@ fn reason(halt: &Halt) -> &'static str {
         Halt::Repeats(_) => "repeats",
         Halt::Exception(_) => "exception",
         Halt::Memory(_) => "memory",
+        Halt::Signal(_) => "signal",
     }
 }
 

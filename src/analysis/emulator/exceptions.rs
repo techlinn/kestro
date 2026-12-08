@@ -36,7 +36,7 @@ fn write(machine: &mut Machine<'_>, address: u64, value: u64) -> Option<()> {
 }
 
 pub(super) fn raise(machine: &mut Machine<'_>, code: u64, at: u64) -> Option<()> {
-    if machine.mode != Bitness::Bits32 {
+    if machine.mode != Bitness::Bits32 || machine.system_v {
         return None;
     }
     let record = machine.memory.read(machine.thread_block?, 4)?;

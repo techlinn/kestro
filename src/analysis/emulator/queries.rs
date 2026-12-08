@@ -1,6 +1,5 @@
 use crate::analysis::emulator::calls::{Loader, argument};
 use crate::analysis::emulator::machine::{Machine, mask};
-use crate::analysis::emulator::memory::stack_window;
 use crate::loader::Bitness;
 
 const PAGE: u64 = 0x1000;
@@ -101,7 +100,7 @@ fn area(loader: &Loader, machine: &Machine<'_>, page: u64) -> Area {
         let end = base.saturating_add(size).next_multiple_of(PAGE);
         return used(page, base, end - page, (EXECUTE_READ, IMAGE));
     }
-    let (low, high) = stack_window(machine.mode);
+    let (low, high) = machine.memory.stack_window();
     if (low..high).contains(&page) {
         return used(page, low, high - page, (READ_WRITE, PRIVATE));
     }
@@ -150,7 +149,7 @@ fn image_area(machine: &Machine<'_>, page: u64) -> Option<Area> {
 }
 
 fn free(loader: &Loader, machine: &Machine<'_>, page: u64) -> Area {
-    let next = [machine.memory.image().base, stack_window(machine.mode).0]
+    let next = [machine.memory.image().base, machine.memory.stack_window().0]
         .into_iter()
         .chain(loader.module_bases())
         .chain(machine.memory.fresh.iter().copied())

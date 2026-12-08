@@ -13,10 +13,7 @@ pub(super) fn stack_top(mode: Bitness) -> u64 {
     }
 }
 
-pub(super) fn stack_window(mode: Bitness) -> (u64, u64) {
-    let top = stack_top(mode);
-    (top - 0x10_0000, top + PAGE)
-}
+const STACK_SPAN: u64 = 0x10_0000;
 
 pub(super) struct Memory<'a> {
     image: &'a Image,
@@ -26,6 +23,8 @@ pub(super) struct Memory<'a> {
     pub(super) fresh: FastSet<u64>,
     next_fresh: u64,
     pub(super) fault: Cell<Option<u64>>,
+    stack_span: u64,
+    null_guard: bool,
 }
 
 impl<'a> Memory<'a> {
@@ -38,6 +37,8 @@ impl<'a> Memory<'a> {
             fresh: FastSet::default(),
             next_fresh: 0x6000_0000,
             fault: Cell::new(None),
+            stack_span: STACK_SPAN,
+            null_guard: false,
         }
     }
 
@@ -45,12 +46,29 @@ impl<'a> Memory<'a> {
         self.image
     }
 
+    pub(super) fn stack_window(&self) -> (u64, u64) {
+        let top = stack_top(self.mode);
+        (top - self.stack_span, top + PAGE)
+    }
+
+    pub(super) fn guard_null(&mut self, guard: bool) {
+        self.null_guard = guard;
+    }
+
+    pub(super) fn guarded(&self, address: u64) -> bool {
+        self.null_guard && address < PAGE
+    }
+
+    pub(super) fn widen_stack(&mut self, span: u64) {
+        self.stack_span = span;
+    }
+
     fn page_of(address: u64) -> u64 {
         address & !(PAGE - 1)
     }
 
     fn mapped(&self, address: u64) -> bool {
-        let (low, high) = stack_window(self.mode);
+        let (low, high) = self.stack_window();
         self.image.is_mapped(address) || (low..high).contains(&address)
     }
 
@@ -92,6 +110,10 @@ impl<'a> Memory<'a> {
     }
 
     fn page_mut(&mut self, address: u64) -> Option<&mut [u8]> {
+        if self.guarded(address) {
+            self.fault.set(Some(address));
+            return None;
+        }
         let page = Self::page_of(address);
         if !self.pages.contains_key(&page) {
             if self.pages.len() >= MOST_PAGES
