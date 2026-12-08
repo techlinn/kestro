@@ -23,6 +23,45 @@ pub(super) struct Dispatch<'a> {
     pub(super) state_at_bound: &'a MachineState,
     pub(super) since_bound: &'a [Instruction],
     pub(super) jump: &'a Instruction,
+    pub(super) excluded: &'a [u64],
+}
+
+pub(super) const EXCLUSION_WINDOW: usize = 16;
+
+// cmp idx, k; je away on the path before the bound: k is no case of the table
+pub(super) fn excluded_cases(before: &[Instruction], index: Index) -> Vec<u64> {
+    let Index::Register(register) = index else {
+        return Vec::new();
+    };
+    let writes = |instruction: &Instruction| {
+        instruction.op0_kind() == OpKind::Register
+            && register_index(instruction.op0_register().full_register()) == Some(register)
+            && !matches!(instruction.mnemonic(), Mnemonic::Cmp | Mnemonic::Test)
+    };
+    let since_write = before.iter().rposition(writes).map_or(0, |at| at + 1);
+    before[since_write..]
+        .windows(3)
+        .filter(|window| {
+            let [compare, jump, next] = window else {
+                return false;
+            };
+            compare.mnemonic() == Mnemonic::Cmp
+                && compare.op0_kind() == OpKind::Register
+                && register_index(compare.op0_register().full_register()) == Some(register)
+                && compare.op1_kind() != OpKind::Register
+                && compare.op1_kind() != OpKind::Memory
+                && jump.mnemonic() == Mnemonic::Je
+                && next.ip() == jump.next_ip()
+        })
+        .map(|window| window[0].immediate(1) & low_bits(window[0].op0_register().size()))
+        .collect()
+}
+
+fn low_bits(bytes: usize) -> u64 {
+    match bytes {
+        8 => u64::MAX,
+        _ => (1u64 << (bytes * 8)) - 1,
+    }
 }
 
 pub(super) fn enumerate_cases(
@@ -42,14 +81,23 @@ pub(super) fn enumerate_cases(
     };
 
     for index in dispatch.bound.smallest..=dispatch.bound.largest {
-        let (target, state) = case_target(dispatch, index, info)?;
-        let same_region = dispatch.image.region_at(target).map(|region| region.start) == home;
-        if !dispatch.image.is_backed(target) || !same_region {
-            return None;
+        let excluded = dispatch.excluded.contains(&index);
+        let case = case_target(dispatch, index, info);
+        let valid = case.as_ref().is_some_and(|(target, _)| {
+            let region = dispatch.image.region_at(*target).map(|region| region.start);
+            dispatch.image.is_backed(*target) && region == home
+        });
+        match (case, valid) {
+            (Some((target, state)), true) => {
+                table.targets.push(target);
+                table.cells.extend_from_slice(state.logged_loads());
+            }
+            (Some((_, state)), false) if excluded => {
+                table.cells.extend_from_slice(state.logged_loads());
+            }
+            (None, _) if excluded => {}
+            _ => return None,
         }
-
-        table.targets.push(target);
-        table.cells.extend_from_slice(state.logged_loads());
     }
 
     table.targets.sort_unstable();

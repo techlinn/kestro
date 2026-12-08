@@ -129,17 +129,17 @@ It also covers imports, exports, overlay, signature, build tool and timestamp, r
   <img src="assets/speed-light.svg" width="820" alt="Bar charts of seconds to disassemble four large files. kestro is faster than objdump and llvm-objdump on each.">
 </picture>
 
-Static Linux build, output discarded, same machine for every tool. kestro keeps the whole file and a map of its code in memory: 1367 MB at peak on the largest file, against 372 MB for objdump.
+Static Linux build, output discarded, same machine for every tool. kestro keeps the whole file and a map of its code in memory: 1086 MB at peak on the largest file, against 372 MB for objdump.
 
 <details>
 <summary>Time and peak memory for every tool</summary>
 
 | File | kestro | kestro --json | objdump -d | llvm-objdump -d |
 |---|---|---|---|---|
-| shell32.dll, Windows 11, 6.2 MB of code | 0.59 s, 60 MB | 0.60 s, 72 MB | 1.20 s, 14 MB | 0.86 s, 47 MB |
-| libclang-cpp.so, 88 MB | 4.97 s, 345 MB | 4.96 s, 355 MB | 9.25 s, 95 MB | 6.50 s, 131 MB |
-| libxul.so, 196 MB | 12.36 s, 742 MB | 12.72 s, 766 MB | 22.63 s, 144 MB | 15.36 s, 171 MB |
-| libQt6WebEngineCore.so, 343 MB | 19.34 s, 1367 MB | 20.40 s, 1409 MB | 38.35 s, 372 MB | 26.84 s, 444 MB |
+| shell32.dll, Windows 11, 6.2 MB of code | 0.56 s, 46 MB | 0.58 s, 57 MB | 1.19 s, 14 MB | 0.87 s, 44 MB |
+| libclang-cpp.so, 88 MB | 4.76 s, 282 MB | 4.95 s, 287 MB | 9.36 s, 94 MB | 6.61 s, 129 MB |
+| libxul.so, 196 MB | 12.53 s, 633 MB | 12.76 s, 634 MB | 23.10 s, 144 MB | 15.61 s, 171 MB |
+| libQt6WebEngineCore.so, 343 MB | 19.18 s, 1086 MB | 19.68 s, 1087 MB | 36.43 s, 372 MB | 25.87 s, 443 MB |
 
 </details>
 
@@ -171,11 +171,11 @@ Stripped binaries scored against compiler ground truth, padding left out for eve
 
 | Set | Function-start recall (kestro) | Precision (kestro) | Recall (rizin) | Precision (rizin) |
 |---|---|---|---|---|
-| x86-sok, 328 ELF | 0.994 | 0.919 | 0.715 (14 files) | 0.997 |
-| Assemblage x64, 80 PE with PDB | 0.908 | 0.753 | 0.408 | 0.599 |
-| Assemblage x86, 80 PE with PDB | 0.914 | 0.658 | 0.652 | 0.783 |
-| Windows 11 x64 system files, 8 | 0.968 | 0.997 | 0.581 | 0.999 |
-| Windows 11 x86 system files, 4 | 0.853 | 0.865 | 0.730 | 0.965 |
+| x86-sok, 328 ELF | 0.994 | 0.984 | 0.715 (14 files) | 0.997 |
+| Assemblage x64, 80 PE with PDB | 0.911 | 0.753 | 0.408 | 0.599 |
+| Assemblage x86, 80 PE with PDB | 0.924 | 0.661 | 0.652 | 0.783 |
+| Windows 11 x64 system files, 8 | 0.971 | 0.995 | 0.581 | 0.999 |
+| Windows 11 x86 system files, 4 | 0.891 | 0.885 | 0.730 | 0.965 |
 
 ### Fuzzing
 

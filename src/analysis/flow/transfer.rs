@@ -6,7 +6,8 @@ use crate::analysis::flow::call_returns::{
 };
 use crate::analysis::flow::faults::{SINGLE_STEP, proven_fault};
 use crate::analysis::flow::jump_table::{
-    Dispatch, JumpTable, LONGEST_DISPATCH, enumerate_cases, with_offset_table,
+    Dispatch, EXCLUSION_WINDOW, JumpTable, LONGEST_DISPATCH, enumerate_cases, excluded_cases,
+    with_offset_table,
 };
 use crate::analysis::flow::kernel_entry::{kernel_writes, sysexit_return_slots};
 use crate::analysis::flow::machine_state::{HandlerKind, IndexBound, MachineState, Trap, Value};
@@ -917,12 +918,16 @@ impl<'a> Flow<'a> {
             return None;
         }
         let since_bound = self.trail_instructions(start, last, run.mode);
+        let window = start.saturating_sub(EXCLUSION_WINDOW);
+        let before = self.trail_instructions(window, start, run.mode);
+        let excluded = excluded_cases(&before, bound.index);
         let dispatch = Dispatch {
             image: self.image,
             bound,
             state_at_bound: &self.state_at_bound,
             since_bound: &since_bound,
             jump: instruction,
+            excluded: &excluded,
         };
         enumerate_cases(&dispatch, &mut self.info).or_else(|| {
             let table = self.program.offset_table?;

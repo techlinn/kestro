@@ -183,6 +183,7 @@ impl Flow<'_> {
             state_at_bound: &state,
             since_bound: &table.since_bound,
             jump: &jump,
+            excluded: &[],
         };
         let Some(cases) = enumerate_cases(&dispatch, &mut self.info) else {
             return false;
