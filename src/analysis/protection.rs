@@ -47,8 +47,10 @@ impl Disassembly<'_> {
             let name = sections.name(layer.start);
             let text = if sections.image.is_backed(layer.start) {
                 format!("decodes code in {name}")
-            } else {
+            } else if sections.row(layer.start).is_some() {
                 format!("fills empty section {name} with code")
+            } else {
+                format!("writes code to allocated memory at {name}")
             };
             push_new(&mut found, text);
         }

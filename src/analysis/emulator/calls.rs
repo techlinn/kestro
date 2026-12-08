@@ -19,6 +19,9 @@ const SCRATCH: u64 = 0x10_0000;
 const PROCESS_ATTACH: u64 = 1;
 const TOKEN_SPAN: u64 = 0x10_0000;
 const SCRATCH_CELL: u64 = 0x1000;
+// descriptors 0 to 2 are the standard streams
+const FIRST_FILE: u64 = 3;
+const LARGEST_FILE: usize = 0x800_0000;
 
 fn token_bases(mode: Bitness) -> (u64, u64) {
     match mode {
@@ -257,16 +260,63 @@ pub(super) fn system_call(machine: &mut Machine<'_>) -> Option<()> {
     if machine.mode != Bitness::Bits64 {
         return None;
     }
-    let result = match machine.registers[0] {
-        9 => machine.memory.allocate(machine.get(Register::RSI)?)?,
+    let number = machine.registers[0];
+    let named = file_index(machine, machine.get(Register::RDI)?).is_some();
+    let result = match number {
+        1 if named => write_file(machine)?,
+        3 if named => 0,
+        9 => map(machine)?,
         10 | 11 => 0,
-        number => {
+        319 => {
+            let descriptor = FIRST_FILE.checked_add(u64::try_from(machine.files.len()).ok()?)?;
+            machine.files.push(Vec::new());
+            descriptor
+        }
+        _ => {
             machine.halt = Some(Halt::Unmodelled(format!("system call {number}")));
             return None;
         }
     };
     machine.registers[0] = result;
     Some(())
+}
+
+fn file_index(machine: &Machine<'_>, descriptor: u64) -> Option<usize> {
+    let index = usize::try_from(descriptor.checked_sub(FIRST_FILE)?).ok()?;
+    (index < machine.files.len()).then_some(index)
+}
+
+fn write_file(machine: &mut Machine<'_>) -> Option<u64> {
+    let index = file_index(machine, machine.get(Register::RDI)?)?;
+    let (buffer, count) = (machine.get(Register::RSI)?, machine.get(Register::RDX)?);
+    let total = machine.files.get(index)?.len();
+    if total.checked_add(usize::try_from(count).ok()?)? > LARGEST_FILE {
+        return None;
+    }
+    let bytes = (0..count)
+        .map(|offset| machine.memory.byte(buffer.wrapping_add(offset)))
+        .collect::<Option<Vec<u8>>>()?;
+    machine.files.get_mut(index)?.extend(bytes);
+    Some(count)
+}
+
+fn map(machine: &mut Machine<'_>) -> Option<u64> {
+    let size = machine.get(Register::RSI)?;
+    let start = machine.memory.allocate(size)?;
+    let Some(index) = file_index(machine, machine.get(Register::R8)?) else {
+        return Some(start);
+    };
+    let offset = usize::try_from(machine.get(Register::R9)?).ok()?;
+    let bytes: Vec<u8> = machine
+        .files
+        .get(index)?
+        .iter()
+        .skip(offset)
+        .take(usize::try_from(size).ok()?)
+        .copied()
+        .collect();
+    machine.memory.fill(start, &bytes, machine.ip)?;
+    Some(start)
 }
 
 pub(super) fn argument(machine: &Machine<'_>, index: u64) -> Option<u64> {

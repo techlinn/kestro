@@ -124,6 +124,13 @@ impl<'a> Memory<'a> {
         Some(())
     }
 
+    pub(super) fn fill(&mut self, address: u64, bytes: &[u8], writer: u64) -> Option<()> {
+        for (offset, &byte) in (0u64..).zip(bytes) {
+            self.write(address.checked_add(offset)?, 1, u64::from(byte), writer)?;
+        }
+        Some(())
+    }
+
     pub(super) fn allocate(&mut self, size: u64) -> Option<u64> {
         let pages = size.div_ceil(PAGE).max(1);
         if pages > u64::try_from(MOST_PAGES).ok()? {
