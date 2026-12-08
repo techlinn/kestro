@@ -14,6 +14,8 @@ pub(super) fn stack_top(mode: Bitness) -> u64 {
 }
 
 const STACK_SPAN: u64 = 0x10_0000;
+// an ELF header is 0x34 or 0x40 bytes and a DOS header 0x40
+const FILE_HEADER: u64 = 0x40;
 
 pub(super) struct Memory<'a> {
     image: &'a Image,
@@ -57,6 +59,10 @@ impl<'a> Memory<'a> {
 
     pub(super) fn guarded(&self, address: u64) -> bool {
         self.null_guard && address < PAGE
+    }
+
+    pub(super) fn header_jump(&self, address: u64) -> bool {
+        self.null_guard && address < FILE_HEADER
     }
 
     pub(super) fn widen_stack(&mut self, span: u64) {

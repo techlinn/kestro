@@ -264,7 +264,7 @@ fn step(
     loader: &mut Loader,
     executed: &mut BTreeSet<u64>,
 ) -> Option<()> {
-    if machine.memory.guarded(machine.ip) {
+    if machine.memory.header_jump(machine.ip) {
         machine.memory.fault.set(Some(machine.ip));
         return exception(machine, false);
     }
