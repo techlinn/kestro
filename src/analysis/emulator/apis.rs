@@ -90,7 +90,8 @@ fn parse() -> Table {
 }
 
 pub(super) fn module_key(module: &str) -> String {
-    let lower = module.to_ascii_lowercase();
+    let file = module.rsplit(['\\', '/']).next().unwrap_or(module);
+    let lower = file.to_ascii_lowercase();
     let bare = lower.strip_suffix(".dll").unwrap_or(&lower);
     match bare {
         "kernelbase" => "kernel32".to_string(),

@@ -10,7 +10,7 @@ pub(super) const PARITY: u16 = 0x4;
 pub(super) const ZERO: u16 = 0x40;
 pub(super) const SIGN: u16 = 0x80;
 pub(super) const OVERFLOW: u16 = 0x800;
-const SHADOW_SPACE: u64 = 0x20;
+pub(super) const SHADOW_SPACE: u64 = 0x20;
 
 // the return address pushed before the entry point; reaching it ends the run
 pub(super) const OUTSIDE: u64 = 0xdead_0000;

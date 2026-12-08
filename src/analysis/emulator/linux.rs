@@ -66,6 +66,7 @@ enum Call {
     MemoryFile,
     Affinity,
     Action,
+    Poll,
 }
 
 fn wide_call(number: u64) -> Option<Call> {
@@ -91,6 +92,7 @@ fn wide_call(number: u64) -> Option<Call> {
         228 => Call::Clock,
         302 => Call::Limits,
         204 => Call::Affinity,
+        7 | 271 => Call::Poll,
         318 => Call::Random,
         319 => Call::MemoryFile,
         334 => Call::Missing,
@@ -118,6 +120,7 @@ fn narrow_call(number: u64) -> Option<Call> {
         243 => Call::ThreadArea,
         265 => Call::Clock,
         242 => Call::Affinity,
+        168 | 309 => Call::Poll,
         340 => Call::Limits,
         355 => Call::Random,
         356 => Call::MemoryFile,
@@ -182,7 +185,8 @@ pub(super) fn system_call(machine: &mut Machine<'_>) -> Option<()> {
 fn perform(machine: &mut Machine<'_>, call: Call) -> Option<u64> {
     let (process, thread) = ids();
     match call {
-        Call::Read => (argument(machine, 0)? == 0).then_some(0),
+        Call::Read if argument(machine, 0)? == 0 => Some(0),
+        Call::Read => Some(failure(machine, BAD_FILE)),
         Call::Write => write(machine),
         Call::Close => {
             let known = argument(machine, 0)? < FIRST_FILE || file_index(machine, 0).is_some();
@@ -190,7 +194,7 @@ fn perform(machine: &mut Machine<'_>, call: Call) -> Option<u64> {
         }
         Call::Status(at) => status(machine, at),
         Call::Map | Call::PagedMap => map(machine, call == Call::PagedMap),
-        Call::Done => Some(0),
+        Call::Done | Call::Poll => Some(0),
         Call::Break => program_break(machine),
         Call::Control => Some(failure(machine, NO_TERMINAL)),
         Call::Missing => Some(failure(machine, NOT_IMPLEMENTED)),
@@ -235,7 +239,9 @@ fn write(machine: &mut Machine<'_>) -> Option<u64> {
     if argument(machine, 0)? < FIRST_FILE && argument(machine, 0)? > 0 {
         return Some(count);
     }
-    let index = file_index(machine, 0)?;
+    let Some(index) = file_index(machine, 0) else {
+        return Some(failure(machine, BAD_FILE));
+    };
     let buffer = argument(machine, 1)?;
     let total = machine.files.get(index)?.len();
     if total.checked_add(usize::try_from(count).ok()?)? > LARGEST_FILE {

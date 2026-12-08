@@ -4,6 +4,7 @@ mod exceptions;
 mod execute;
 mod extended;
 mod floating;
+mod format;
 mod handler;
 mod linux;
 mod machine;
@@ -268,6 +269,9 @@ fn step(
     loader: &mut Loader,
     executed: &mut BTreeSet<u64>,
 ) -> Option<()> {
+    if loader.procedure(machine.ip).is_some() {
+        return loader.call(machine, machine.ip);
+    }
     if machine.memory.header_jump(machine.ip) {
         machine.memory.fault.set(Some(machine.ip));
         return exception(machine, false);

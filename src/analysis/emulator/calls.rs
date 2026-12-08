@@ -3,7 +3,7 @@ use iced_x86::Register;
 use crate::analysis::emulator::Halt;
 use crate::analysis::emulator::apis::{Cleanup, Returns, exports, lookup, module_key};
 use crate::analysis::emulator::linux::{STACK_SPAN, thread_storage};
-use crate::analysis::emulator::machine::{Machine, mask};
+use crate::analysis::emulator::machine::{Machine, SHADOW_SPACE, mask};
 use crate::analysis::emulator::models::FILE_TIME;
 use crate::analysis::emulator::models::{Outcome, model};
 use crate::analysis::emulator::process::{Module, module_image};
@@ -33,6 +33,10 @@ const SYSTEM_V: [Register; 6] = [
     Register::R9,
 ];
 const SCRATCH_CELL: u64 = 0x1000;
+pub(super) const ARGUMENT_COUNT: u64 = 0xe0;
+pub(super) const ARGUMENTS: u64 = 0xe8;
+pub(super) const WIDE_ARGUMENTS: u64 = 0xf0;
+pub(super) const VARIABLES: u64 = 0xf8;
 
 fn token_bases(mode: Bitness) -> (u64, u64) {
     match mode {
@@ -90,6 +94,11 @@ pub(super) struct Loader {
     pub(super) threads: Vec<(u64, u64)>,
     scratch: Option<u64>,
     lists: Option<LoaderLists>,
+    imported: Vec<String>,
+    pub(super) runtime: u64,
+    pub(super) initializers: Vec<u64>,
+    pub(super) checked: bool,
+    pub(super) frame: Option<(u64, u64)>,
 }
 
 impl Loader {
@@ -105,6 +114,11 @@ impl Loader {
             threads: Vec::new(),
             scratch: None,
             lists: None,
+            imported: imported_modules(&calls.imports),
+            runtime: 0,
+            initializers: Vec::new(),
+            checked: false,
+            frame: None,
         };
         machine.system_v = calls.linux;
         machine.windows = calls.windows;
@@ -142,6 +156,14 @@ impl Loader {
         let ip = machine.ip;
         machine.memory.write(block + 0x80, word, block, ip)?;
         machine.memory.write(block + 0xa0, word, block + 0x40, ip)?;
+        machine.memory.write(block + ARGUMENT_COUNT, 4, 1, ip)?;
+        let cells = [(ARGUMENTS, 0x80), (WIDE_ARGUMENTS, 0xa0), (VARIABLES, 0xc0)];
+        for (cell, target) in cells {
+            machine
+                .memory
+                .write(block + cell, word, block + target, ip)?;
+        }
+        self.runtime = block;
         for &(_, name) in imports {
             let value = match bare_import(name) {
                 "_acmdln" => block,
@@ -189,6 +211,16 @@ impl Loader {
         Some(())
     }
 
+    fn chain(&mut self, machine: &mut Machine<'_>, back: u64, target: u64) -> Option<()> {
+        let (_, stack) = *self.frame.get_or_insert((back, machine.registers[4]));
+        let shadow = machine.mode == Bitness::Bits64 && !machine.system_v;
+        machine.registers[4] = if shadow { stack - SHADOW_SPACE } else { stack };
+        let next = self.procedure_token("kestro!initializers");
+        machine.push(next)?;
+        machine.ip = target;
+        Some(())
+    }
+
     fn enter(&mut self, machine: &mut Machine<'_>, target: u64, arguments: &[u64]) -> Option<()> {
         let exit = self.procedure_token("libc.so.6!exit");
         let word = u64::try_from(machine.word()).ok()?;
@@ -207,6 +239,14 @@ impl Loader {
         machine.push(exit)?;
         machine.ip = target;
         Some(())
+    }
+
+    pub(super) fn is_loaded(&self, name: &str) -> bool {
+        let key = module_key(name);
+        self.modules
+            .iter()
+            .any(|module| module_key(&module.name) == key)
+            || self.imported.contains(&key)
     }
 
     pub(super) fn module_at(&self, address: u64) -> Option<(u64, u64)> {
@@ -303,7 +343,9 @@ impl Loader {
         let cleanup = match (machine.mode, api) {
             (Bitness::Bits64, _) => Cleanup::Caller,
             (Bitness::Bits32, Some(api)) => api.cleanup,
-            (Bitness::Bits32, None) if machine.system_v => Cleanup::Caller,
+            (Bitness::Bits32, None) if machine.system_v || caller_cleans(&procedure) => {
+                Cleanup::Caller
+            }
             (Bitness::Bits32, None) => {
                 machine.halt = Some(Halt::Unmodelled(procedure));
                 return None;
@@ -311,6 +353,18 @@ impl Loader {
         };
         let result = match model(self, machine, bare_import(&procedure)) {
             Some(Outcome::Value(value)) => value,
+            Some(Outcome::Chain(target)) => return self.chain(machine, back, target),
+            Some(Outcome::Resume(value)) => {
+                let (back, stack) = self.frame.take()?;
+                machine.registers[4] = stack;
+                machine.registers[0] = value;
+                machine.ip = back;
+                return Some(());
+            }
+            Some(Outcome::Pair(low, high)) => {
+                machine.registers[2] = high;
+                low
+            }
             Some(Outcome::Enter(target, arguments)) => {
                 return self.enter(machine, target, &arguments);
             }
@@ -331,6 +385,34 @@ impl Loader {
         machine.ip = back;
         Some(())
     }
+}
+
+fn caller_cleans(procedure: &str) -> bool {
+    let module = procedure
+        .split_once('!')
+        .map_or("", |(module, _)| module)
+        .to_ascii_lowercase();
+    [
+        "kestro",
+        "api-ms-win-crt-",
+        "ucrtbase",
+        "msvcrt",
+        "msvcr",
+        "vcruntime",
+    ]
+    .iter()
+    .any(|prefix| module.starts_with(prefix))
+}
+
+fn imported_modules(imports: &[(u64, &str)]) -> Vec<String> {
+    let mut modules: Vec<String> = imports
+        .iter()
+        .filter_map(|(_, name)| name.split_once('!'))
+        .map(|(module, _)| module_key(module))
+        .collect();
+    modules.sort_unstable();
+    modules.dedup();
+    modules
 }
 
 pub(super) fn argument(machine: &Machine<'_>, index: u64) -> Option<u64> {

@@ -7184,6 +7184,14 @@ RxNetServerEnum 40 n
 RxNetUserPasswordSet 16 n
 RxRemoteApi c n
 [ntdll]
+_allmul 16 n
+_alldiv 16 n
+_allrem 16 n
+_allshl 0 n
+_allshr 0 n
+_aulldiv 16 n
+_aullrem 16 n
+_aullshr 0 n
 A_SHAFinal 8 n
 A_SHAInit 4 n
 A_SHAUpdate 12 n

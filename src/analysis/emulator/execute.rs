@@ -1,7 +1,9 @@
 use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 
 use crate::analysis::emulator::Halt;
-use crate::analysis::emulator::exceptions::{BREAKPOINT, ILLEGAL_INSTRUCTION, SINGLE_STEP};
+use crate::analysis::emulator::exceptions::{
+    ACCESS_VIOLATION, BREAKPOINT, ILLEGAL_INSTRUCTION, SINGLE_STEP,
+};
 use crate::analysis::emulator::extended::{extended, handles};
 use crate::analysis::emulator::machine::{CARRY, Machine, OVERFLOW, mask};
 use crate::analysis::emulator::x87;
@@ -511,6 +513,7 @@ fn interrupt(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flo
         Mnemonic::Int3 => Some(BREAKPOINT),
         Mnemonic::Int1 => Some(SINGLE_STEP),
         Mnemonic::Ud0 | Mnemonic::Ud1 | Mnemonic::Ud2 => Some(ILLEGAL_INSTRUCTION),
+        Mnemonic::Int if machine.system_v => Some(ACCESS_VIOLATION),
         _ => return unsupported(machine, instruction.mnemonic()),
     };
     None
