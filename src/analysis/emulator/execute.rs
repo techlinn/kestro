@@ -494,6 +494,9 @@ fn x87(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flow> {
         machine.x87_ip = instruction.ip();
     }
     if x87::step(machine, instruction).is_none() {
+        if machine.memory.fault.get().is_some() {
+            return None;
+        }
         if x87::reaches_out(instruction) {
             let name = format!("{mnemonic:?}").to_lowercase();
             machine.halt = Some(Halt::Floating(name));
