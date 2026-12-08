@@ -34,6 +34,7 @@ pub(super) fn handles(mnemonic: Mnemonic) -> bool {
             | M::Cvttsd2si
             | M::Cvtsd2si
             | M::Cvttss2si
+            | M::Cvtss2si
     )
 }
 
@@ -170,13 +171,13 @@ fn to_integer(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Fl
     use Mnemonic as M;
     let bytes = source_bytes(instruction).min(8);
     let source = u64::try_from(read(machine, instruction, 1, bytes)? & LOW_HALF).ok()?;
-    let value = if instruction.mnemonic() == M::Cvttss2si {
+    let value = if matches!(instruction.mnemonic(), M::Cvttss2si | M::Cvtss2si) {
         f64::from(f32::from_bits(u32::try_from(source & mask(32)).ok()?))
     } else {
         f64::from_bits(source)
     };
     let whole = match instruction.mnemonic() {
-        M::Cvtsd2si => value.round_ties_even(),
+        M::Cvtsd2si | M::Cvtss2si => value.round_ties_even(),
         _ => value.trunc(),
     };
     let bits = Machine::operand_bits(instruction, 0);
@@ -198,7 +199,7 @@ pub(super) fn packed(machine: &mut Machine<'_>, instruction: &Instruction) -> Op
         }
         M::Pmovmskb => byte_signs(machine, instruction),
         M::Cvtsi2sd => to_double(machine, instruction),
-        M::Cvttsd2si | M::Cvtsd2si | M::Cvttss2si => to_integer(machine, instruction),
+        M::Cvttsd2si | M::Cvtsd2si | M::Cvttss2si | M::Cvtss2si => to_integer(machine, instruction),
         _ => lanewise(machine, instruction),
     }
 }

@@ -3,6 +3,7 @@ mod calls;
 mod exceptions;
 mod execute;
 mod extended;
+mod floating;
 mod handler;
 mod linux;
 mod machine;

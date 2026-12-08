@@ -2,6 +2,9 @@ use iced_x86::{Instruction, Mnemonic, Register};
 
 use crate::analysis::emulator::exceptions::{DIVIDE_BY_ZERO, INTEGER_OVERFLOW};
 use crate::analysis::emulator::execute::Flow;
+use crate::analysis::emulator::floating::{
+    floating, handles as floating_handles, shift, shift_handles,
+};
 use crate::analysis::emulator::machine::{CARRY, Machine, OVERFLOW, PARITY, SIGN, ZERO, mask};
 use crate::analysis::emulator::packed::{handles as packed_handles, packed};
 use crate::analysis::emulator::vector::{handles as vector_handles, vector};
@@ -397,6 +400,8 @@ pub(super) fn handles(mnemonic: Mnemonic) -> bool {
         || flag_move(mnemonic)
         || vector_handles(mnemonic)
         || packed_handles(mnemonic)
+        || floating_handles(mnemonic)
+        || shift_handles(mnemonic)
 }
 
 pub(super) fn extended(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flow> {
@@ -421,6 +426,8 @@ pub(super) fn extended(machine: &mut Machine<'_>, instruction: &Instruction) -> 
         Mnemonic::Movbe => swapped_move(machine, instruction),
         mnemonic if quiet(mnemonic) => Some(Flow::Next),
         mnemonic if packed_handles(mnemonic) => packed(machine, instruction),
+        mnemonic if floating_handles(mnemonic) => floating(machine, instruction),
+        mnemonic if shift_handles(mnemonic) => shift(machine, instruction),
         mnemonic if flag_move(mnemonic) => flag_moves(machine, instruction),
         _ => vector(machine, instruction),
     }
