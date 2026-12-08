@@ -89,7 +89,7 @@ fn kind_word(kind: Kind) -> &'static str {
         Kind::InitRoutine => "init",
         Kind::ExceptionHandler => "handler",
         Kind::Export => "export",
-        Kind::ImportThunk => "thunk",
+        Kind::ImportThunk | Kind::JumpThunk => "thunk",
         Kind::Function => "fn",
     }
 }

@@ -54,7 +54,7 @@ impl Disassembly<'_> {
         None
     }
 
-    fn decode(&self, address: u64) -> Option<Instruction> {
+    pub(super) fn decode(&self, address: u64) -> Option<Instruction> {
         let image = &self.program.image;
         let bytes = image.bytes_from(address)?;
         let window = &bytes[..bytes.len().min(LONGEST_INSTRUCTION)];

@@ -1,3 +1,5 @@
+use iced_x86::{Mnemonic, OpKind};
+
 use crate::analysis::Disassembly;
 use crate::analysis::code_map::{Evidence, Flag, Place};
 use crate::analysis::flow::Note;
@@ -12,6 +14,7 @@ pub(crate) enum Kind {
     ExceptionHandler,
     Export,
     ImportThunk,
+    JumpThunk,
     Function,
 }
 
@@ -51,11 +54,12 @@ impl<'p> Disassembly<'p> {
             let own = u32::try_from(id).is_ok_and(|id| id == owner);
             let extent = (own && code.end > entry).then(|| code.end - entry);
             let thunk = self.names.thunk_end(entry).map(|end| end - entry);
+            let size = self.known_size(entry).or(extent).or(thunk);
             functions.push(Function {
                 address: entry,
-                size: self.known_size(entry).or(extent).or(thunk),
+                size,
                 bytes: code.bytes,
-                kind: self.kind(entry, &roots),
+                kind: self.kind(entry, &roots, (code.bytes, size)),
                 source: self.names.source(entry),
                 section: self
                     .program
@@ -111,7 +115,7 @@ impl<'p> Disassembly<'p> {
         walked.then(|| (evidence, map.owner(place)))
     }
 
-    fn kind(&self, entry: u64, roots: &[(u64, Kind)]) -> Kind {
+    fn kind(&self, entry: u64, roots: &[(u64, Kind)], extent: (u64, Option<u64>)) -> Kind {
         let first = roots.partition_point(|root| root.0 < entry);
         let from_roots = roots[first..]
             .iter()
@@ -122,11 +126,31 @@ impl<'p> Disassembly<'p> {
             .names
             .is_import_thunk(entry)
             .then_some(Kind::ImportThunk);
+        let jump = self.jumps_on(entry, extent).then_some(Kind::JumpThunk);
         from_roots
             .into_iter()
             .chain(thunk)
+            .chain(jump)
             .min()
             .unwrap_or(Kind::Function)
+    }
+
+    fn jumps_on(&self, entry: u64, (bytes, size): (u64, Option<u64>)) -> bool {
+        let Some(jump) = self.decode(entry) else {
+            return false;
+        };
+        let direct = jump.mnemonic() == Mnemonic::Jmp
+            && matches!(
+                jump.op0_kind(),
+                OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
+            );
+        let target = jump.near_branch_target();
+        let inside = size.is_some_and(|size| (entry..entry.saturating_add(size)).contains(&target));
+        direct
+            && !inside
+            && u64::try_from(jump.len()).is_ok_and(|len| len == bytes)
+            && target != entry
+            && self.flow.function_owner(target).is_some()
     }
 }
 
