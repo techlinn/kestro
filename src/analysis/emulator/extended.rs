@@ -7,7 +7,9 @@ use crate::analysis::emulator::floating::{
 };
 use crate::analysis::emulator::machine::{CARRY, Machine, OVERFLOW, PARITY, SIGN, ZERO, mask};
 use crate::analysis::emulator::packed::{handles as packed_handles, packed};
+use crate::analysis::emulator::strings::{compare as compare_strings, handles as string_handles};
 use crate::analysis::emulator::vector::{handles as vector_handles, vector};
+use crate::analysis::emulator::wide::{handles as wide_handles, wide};
 
 const AUXILIARY: u16 = 0x10;
 const DIRECTION: u16 = 0x400;
@@ -297,6 +299,18 @@ fn swapped_move(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<
     Some(Flow::Next)
 }
 
+fn random(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flow> {
+    machine.cycles += CYCLE_STEP;
+    let value = machine
+        .cycles
+        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        .rotate_left(17);
+    let bits = Machine::operand_bits(instruction, 0);
+    machine.write(instruction, 0, value & mask(bits))?;
+    machine.flags = machine.flags & !(PARITY | AUXILIARY | ZERO | SIGN | OVERFLOW) | CARRY;
+    Some(Flow::Next)
+}
+
 fn processor(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flow> {
     match instruction.mnemonic() {
         Mnemonic::Rdtsc | Mnemonic::Rdtscp => {
@@ -402,6 +416,9 @@ pub(super) fn handles(mnemonic: Mnemonic) -> bool {
         || packed_handles(mnemonic)
         || floating_handles(mnemonic)
         || shift_handles(mnemonic)
+        || wide_handles(mnemonic)
+        || string_handles(mnemonic)
+        || matches!(mnemonic, Mnemonic::Rdrand | Mnemonic::Rdseed)
 }
 
 pub(super) fn extended(machine: &mut Machine<'_>, instruction: &Instruction) -> Option<Flow> {
@@ -428,6 +445,9 @@ pub(super) fn extended(machine: &mut Machine<'_>, instruction: &Instruction) -> 
         mnemonic if packed_handles(mnemonic) => packed(machine, instruction),
         mnemonic if floating_handles(mnemonic) => floating(machine, instruction),
         mnemonic if shift_handles(mnemonic) => shift(machine, instruction),
+        mnemonic if wide_handles(mnemonic) => wide(machine, instruction),
+        mnemonic if string_handles(mnemonic) => compare_strings(machine, instruction),
+        Mnemonic::Rdrand | Mnemonic::Rdseed => random(machine, instruction),
         mnemonic if flag_move(mnemonic) => flag_moves(machine, instruction),
         _ => vector(machine, instruction),
     }

@@ -12,7 +12,9 @@ mod models;
 mod packed;
 mod process;
 mod queries;
+mod strings;
 mod vector;
+mod wide;
 mod windows;
 mod x87;
 
