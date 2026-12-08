@@ -3,6 +3,7 @@ use iced_x86::Register;
 use crate::analysis::emulator::Halt;
 use crate::analysis::emulator::apis::{Cleanup, Returns, exports, lookup, module_key};
 use crate::analysis::emulator::machine::{Machine, mask};
+use crate::analysis::emulator::memory::stack_window;
 use crate::analysis::emulator::models::{Outcome, model};
 use crate::analysis::emulator::process::{Module, environment, module_image};
 use crate::analysis::hashing::FastMap;
@@ -14,6 +15,8 @@ const TOKEN_STEP: u64 = 0x10;
 const MODULE_SPAN: u64 = 0x10_0000;
 const MOST_MODULES: usize = 15;
 const ENVIRONMENT: u64 = 0x4000;
+// Windows puts the TEB in its own 64 KiB slot below the main stack
+const ENVIRONMENT_GAP: u64 = 0x1_0000;
 const SYSTEM_MODULES: [&str; 3] = ["ntdll.dll", "kernel32.dll", "kernelbase.dll"];
 const SCRATCH: u64 = 0x10_0000;
 const PROCESS_ATTACH: u64 = 1;
@@ -145,9 +148,21 @@ impl Loader {
             base: module.base,
             size: module.size,
         }));
-        let at = machine.memory.allocate(ENVIRONMENT)?;
+        let at = stack_window(machine.mode).0 - ENVIRONMENT_GAP;
+        machine.memory.reserve(at, ENVIRONMENT);
         machine.thread_block = Some(environment(machine, &listed, at)?);
         Some(())
+    }
+
+    pub(super) fn module_at(&self, address: u64) -> Option<(u64, u64)> {
+        self.modules
+            .iter()
+            .find(|module| address >= module.base && address - module.base < module.size)
+            .map(|module| (module.base, module.size))
+    }
+
+    pub(super) fn module_bases(&self) -> impl Iterator<Item = u64> + '_ {
+        self.modules.iter().map(|module| module.base)
     }
 
     pub(super) fn procedure_token(&mut self, name: &str) -> u64 {

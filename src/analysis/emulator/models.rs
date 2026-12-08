@@ -1,6 +1,7 @@
 use crate::analysis::emulator::calls::{Loader, argument, text};
 use crate::analysis::emulator::machine::{Machine, mask};
 use crate::analysis::emulator::process::{ids, process_heap};
+use crate::analysis::emulator::queries::query;
 use crate::loader::ordinal_name;
 
 const MOST_COPIED: u64 = 0x400_0000;
@@ -21,6 +22,7 @@ pub(super) fn model(loader: &mut Loader, machine: &mut Machine<'_>, name: &str) 
     let base = name.trim_end_matches(['A', 'W']);
     let value = modules(loader, machine, base, wide)
         .or_else(|| memory(machine, base))
+        .or_else(|| query(loader, machine, base))
         .or_else(|| copies(machine, base))
         .or_else(|| time(loader, machine, base))
         .or_else(|| process(loader, machine, base, wide));

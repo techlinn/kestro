@@ -13,7 +13,7 @@ pub(super) fn stack_top(mode: Bitness) -> u64 {
     }
 }
 
-fn stack_window(mode: Bitness) -> (u64, u64) {
+pub(super) fn stack_window(mode: Bitness) -> (u64, u64) {
     let top = stack_top(mode);
     (top - 0x10_0000, top + PAGE)
 }
@@ -52,6 +52,20 @@ impl<'a> Memory<'a> {
     fn mapped(&self, address: u64) -> bool {
         let (low, high) = stack_window(self.mode);
         self.image.is_mapped(address) || (low..high).contains(&address)
+    }
+
+    pub(super) fn readable(&self, address: u64) -> bool {
+        let page = Self::page_of(address);
+        self.pages.contains_key(&page)
+            || self.image.bytes_at(address, 1).is_some()
+            || self.mapped(address)
+            || self.fresh.contains(&page)
+    }
+
+    pub(super) fn reserve(&mut self, start: u64, size: u64) {
+        for page in (start..start.saturating_add(size)).step_by(0x1000) {
+            self.fresh.insert(Self::page_of(page));
+        }
     }
 
     pub(super) fn byte(&self, address: u64) -> Option<u8> {

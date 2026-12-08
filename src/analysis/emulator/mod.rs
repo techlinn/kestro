@@ -9,6 +9,7 @@ mod memory;
 mod models;
 mod packed;
 mod process;
+mod queries;
 mod vector;
 mod x87;
 
