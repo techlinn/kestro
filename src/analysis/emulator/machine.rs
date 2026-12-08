@@ -33,6 +33,12 @@ fn slot(register: Register) -> Option<(usize, u32)> {
     (index < 16).then_some((index, shift))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Convention {
+    System,
+    Library,
+}
+
 pub(super) struct Machine<'a> {
     pub(super) mode: Bitness,
     pub(super) registers: [u64; 16],
@@ -51,6 +57,9 @@ pub(super) struct Machine<'a> {
     pub(super) dispatching: Option<u64>,
     pub(super) entries: std::collections::BTreeSet<u64>,
     pub(super) files: Vec<Vec<u8>>,
+    pub(super) offsets: Vec<u64>,
+    pub(super) source: Option<std::path::PathBuf>,
+    pub(super) convention: Convention,
     pub(super) system_v: bool,
     pub(super) windows: bool,
     pub(super) program_break: u64,
@@ -77,6 +86,9 @@ impl<'a> Machine<'a> {
             dispatching: None,
             entries: std::collections::BTreeSet::new(),
             files: Vec::new(),
+            offsets: Vec::new(),
+            source: None,
+            convention: Convention::System,
             system_v: false,
             windows: false,
             program_break: 0,

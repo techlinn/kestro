@@ -38,7 +38,11 @@ const LARGEST_FILE: u64 = 1 << 31;
 
 pub(super) fn load(path: &Path, raw: Option<RawCode>, describe: bool) -> Result<Program, String> {
     let file = read_input(path).map_err(|reason| format!("{}: {reason}", path.display()))?;
-    load_bytes(file, raw, describe)
+    let mut program = load_bytes(file, raw, describe)?;
+    if path != Path::new("-") {
+        program.source = Some(path.to_path_buf());
+    }
+    Ok(program)
 }
 
 pub(super) fn load_bytes(

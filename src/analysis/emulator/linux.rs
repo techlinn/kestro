@@ -5,7 +5,8 @@ use crate::analysis::emulator::calls::text;
 use crate::analysis::emulator::exceptions::{
     BREAKPOINT, DIVIDE_BY_ZERO, ILLEGAL_INSTRUCTION, INTEGER_OVERFLOW, SINGLE_STEP,
 };
-use crate::analysis::emulator::machine::{Machine, OUTSIDE, mask};
+use crate::analysis::emulator::files::{is_own_path, open_own, read_into, seek, signed, size};
+use crate::analysis::emulator::machine::{Convention, Machine, OUTSIDE, mask};
 use crate::analysis::emulator::process::ids;
 use crate::analysis::linux_system_call;
 use crate::loader::Bitness;
@@ -28,11 +29,14 @@ const POINTER_GUARD: u64 = 0x2b8e_4f61_a937_0c5d;
 const FIRST_FILE: u64 = 3;
 const LARGEST_FILE: usize = 0x800_0000;
 const LARGEST_RANDOM: u64 = 0x1_0000;
+const NOT_PERMITTED: u64 = 1;
 const NO_ENTRY: u64 = 2;
 const BAD_FILE: u64 = 9;
 const INVALID: u64 = 22;
 const NO_TERMINAL: u64 = 25;
 const NOT_IMPLEMENTED: u64 = 38;
+const REGULAR_FILE: u64 = 0x81ed;
+const CHARACTER_DEVICE: u64 = 0x2190;
 
 struct Headers {
     table: u64,
@@ -67,6 +71,11 @@ enum Call {
     Affinity,
     Action,
     Poll,
+    Open(u64),
+    Truncate,
+    Seek,
+    PositionalRead,
+    WideStatus,
 }
 
 fn wide_call(number: u64) -> Option<Call> {
@@ -75,10 +84,15 @@ fn wide_call(number: u64) -> Option<Call> {
         1 => Call::Write,
         3 => Call::Close,
         5 => Call::Status(1),
+        2 => Call::Open(0),
+        77 => Call::Truncate,
+        257 => Call::Open(1),
+        8 => Call::Seek,
+        17 => Call::PositionalRead,
         262 => Call::Status(2),
         9 => Call::Map,
         13 => Call::Action,
-        10 | 11 | 14 | 131 | 202 | 273 => Call::Done,
+        10 | 11 | 14 | 26 | 131 | 202 | 273 => Call::Done,
         12 => Call::Break,
         16 => Call::Control,
         39 => Call::Process,
@@ -106,13 +120,19 @@ fn narrow_call(number: u64) -> Option<Call> {
         3 => Call::Read,
         4 => Call::Write,
         6 => Call::Close,
+        5 => Call::Open(0),
+        93 | 194 => Call::Truncate,
+        295 => Call::Open(1),
+        19 => Call::Seek,
+        180 => Call::PositionalRead,
+        197 => Call::WideStatus,
         20 => Call::Process,
         45 => Call::Break,
         54 => Call::Control,
         85 => Call::Link(0),
         305 => Call::Link(1),
         174 => Call::Action,
-        91 | 125 | 175 | 186 | 240 | 311 => Call::Done,
+        91 | 125 | 144 | 175 | 186 | 240 | 311 => Call::Done,
         122 => Call::Name,
         192 => Call::PagedMap,
         199..=202 => Call::User,
@@ -130,6 +150,9 @@ fn narrow_call(number: u64) -> Option<Call> {
 }
 
 fn argument(machine: &Machine<'_>, index: usize) -> Option<u64> {
+    if machine.convention == Convention::Library {
+        return crate::analysis::emulator::calls::argument(machine, u64::try_from(index).ok()?);
+    }
     let registers = match machine.mode {
         Bitness::Bits64 => [
             Register::RDI,
@@ -182,11 +205,60 @@ pub(super) fn system_call(machine: &mut Machine<'_>) -> Option<()> {
     Some(())
 }
 
+fn library_call(name: &str, wide: bool) -> Option<Call> {
+    Some(match name {
+        "open" | "open64" | "__open_2" | "__open64_2" => Call::Open(0),
+        "openat" | "openat64" => Call::Open(1),
+        "read" => Call::Read,
+        "pread" | "pread64" => Call::PositionalRead,
+        "lseek" => Call::Seek,
+        "lseek64" if wide => Call::Seek,
+        "fstat" | "fstat64" if wide => Call::Status(1),
+        "fstat" | "fstat64" => Call::WideStatus,
+        "mmap" | "mmap64" if wide => Call::Map,
+        "close" => Call::Close,
+        "write" => Call::Write,
+        _ => return None,
+    })
+}
+
+pub(super) fn library(machine: &mut Machine<'_>, name: &str) -> Option<u64> {
+    let call = library_call(name, machine.mode == Bitness::Bits64)?;
+    machine.convention = Convention::Library;
+    let result = perform(machine, call);
+    machine.convention = Convention::System;
+    let value = result?;
+    let errno = 0u64.wrapping_sub(value) & mask(machine.width());
+    Some(if (1..4096).contains(&errno) {
+        mask(machine.width())
+    } else {
+        value
+    })
+}
+
 fn perform(machine: &mut Machine<'_>, call: Call) -> Option<u64> {
     let (process, thread) = ids();
     match call {
         Call::Read if argument(machine, 0)? == 0 => Some(0),
-        Call::Read => Some(failure(machine, BAD_FILE)),
+        Call::Read => read_file(machine, None),
+        Call::PositionalRead => {
+            let offset = argument(machine, 3)?;
+            read_file(machine, Some(offset))
+        }
+        Call::Open(at) => open_file(machine, at),
+        Call::Seek => seek_file(machine),
+        Call::Truncate => {
+            let Some(index) = file_index(machine, 0) else {
+                return Some(failure(machine, BAD_FILE));
+            };
+            let length = usize::try_from(argument(machine, 1)?).ok()?;
+            if length > LARGEST_FILE {
+                return Some(failure(machine, INVALID));
+            }
+            machine.files.get_mut(index)?.resize(length, 0);
+            Some(0)
+        }
+        Call::WideStatus => narrow_status(machine),
         Call::Write => write(machine),
         Call::Close => {
             let known = argument(machine, 0)? < FIRST_FILE || file_index(machine, 0).is_some();
@@ -217,6 +289,7 @@ fn perform(machine: &mut Machine<'_>, call: Call) -> Option<u64> {
         Call::MemoryFile => {
             let descriptor = FIRST_FILE.checked_add(u64::try_from(machine.files.len()).ok()?)?;
             machine.files.push(Vec::new());
+            machine.offsets.push(0);
             Some(descriptor)
         }
         Call::Exit => None,
@@ -262,7 +335,10 @@ fn map(machine: &mut Machine<'_>, paged: bool) -> Option<u64> {
     );
     let unit = if paged { PAGE } else { 1 };
     let offset = usize::try_from(argument(machine, 5)?.checked_mul(unit)?).ok()?;
-    let fixed = flags & 0x10 != 0 && wanted != 0;
+    let fixed = flags & 0x10 != 0;
+    if fixed && wanted == 0 && machine.memory.image().base != 0 {
+        return Some(failure(machine, NOT_PERMITTED));
+    }
     let start = if fixed {
         machine.memory.reserve(wanted, size.max(1));
         wanted
@@ -301,8 +377,69 @@ fn status(machine: &mut Machine<'_>, at: u64) -> Option<u64> {
     for offset in (0..144).step_by(8) {
         put(machine, buffer + offset, 0, 8)?;
     }
-    put(machine, buffer + 24, 0x2190, 4)?;
+    let (mode, length) = match file_index(machine, 0) {
+        Some(index) => (REGULAR_FILE, size(machine, index)?),
+        None => (CHARACTER_DEVICE, 0),
+    };
+    put(machine, buffer + 24, mode, 4)?;
+    put(machine, buffer + 48, length, 8)?;
     Some(0)
+}
+
+fn narrow_status(machine: &mut Machine<'_>) -> Option<u64> {
+    let buffer = argument(machine, 1)?;
+    for offset in (0..96).step_by(4) {
+        put(machine, buffer + offset, 0, 4)?;
+    }
+    let (mode, length) = match file_index(machine, 0) {
+        Some(index) => (REGULAR_FILE, size(machine, index)?),
+        None => (CHARACTER_DEVICE, 0),
+    };
+    put(machine, buffer + 16, mode, 4)?;
+    put(machine, buffer + 44, length, 8)?;
+    Some(0)
+}
+
+fn open_file(machine: &mut Machine<'_>, at: u64) -> Option<u64> {
+    let path = text(
+        machine,
+        argument(machine, usize::try_from(at).ok()?)?,
+        false,
+    )?;
+    if !is_own_path(&path, true) {
+        return None;
+    }
+    let Some(index) = open_own(machine) else {
+        return Some(failure(machine, NO_ENTRY));
+    };
+    FIRST_FILE.checked_add(u64::try_from(index).ok()?)
+}
+
+fn read_file(machine: &mut Machine<'_>, offset: Option<u64>) -> Option<u64> {
+    let Some(index) = file_index(machine, 0) else {
+        return Some(failure(machine, BAD_FILE));
+    };
+    let (buffer, count) = (argument(machine, 1)?, argument(machine, 2)?);
+    let Some(offset) = offset else {
+        return read_into(machine, index, buffer, count);
+    };
+    let kept = *machine.offsets.get(index)?;
+    *machine.offsets.get_mut(index)? = offset;
+    let read = read_into(machine, index, buffer, count);
+    *machine.offsets.get_mut(index)? = kept;
+    read
+}
+
+fn seek_file(machine: &mut Machine<'_>) -> Option<u64> {
+    let Some(index) = file_index(machine, 0) else {
+        return Some(failure(machine, BAD_FILE));
+    };
+    let bits = machine.width();
+    let distance = signed(argument(machine, 1)?, bits);
+    match seek(machine, index, distance, argument(machine, 2)?) {
+        Some(position) => Some(position & mask(bits)),
+        None => Some(failure(machine, INVALID)),
+    }
 }
 
 fn arch_control(machine: &mut Machine<'_>) -> Option<u64> {

@@ -58,11 +58,11 @@ impl<'a> Memory<'a> {
     }
 
     pub(super) fn guarded(&self, address: u64) -> bool {
-        self.null_guard && address < PAGE
+        self.null_guard && address < PAGE && !self.fresh.contains(&0)
     }
 
     pub(super) fn header_jump(&self, address: u64) -> bool {
-        self.null_guard && address < FILE_HEADER
+        self.null_guard && address < FILE_HEADER && !self.fresh.contains(&0)
     }
 
     pub(super) fn widen_stack(&mut self, span: u64) {

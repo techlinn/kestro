@@ -1,7 +1,9 @@
 use crate::analysis::emulator::calls::{
     ARGUMENT_COUNT, ARGUMENTS, Loader, VARIABLES, WIDE_ARGUMENTS, argument, text,
 };
+use crate::analysis::emulator::files::own_file_calls;
 use crate::analysis::emulator::format::print;
+use crate::analysis::emulator::linux::library;
 use crate::analysis::emulator::linux::{record_action, record_handler};
 use crate::analysis::emulator::machine::{Machine, mask};
 use crate::analysis::emulator::process::{ids, process_heap};
@@ -46,6 +48,15 @@ pub(super) fn model(loader: &mut Loader, machine: &mut Machine<'_>, name: &str) 
         return Some(Outcome::Value(value));
     }
     let wide = name.ends_with('W');
+    let trimmed = name.trim_end_matches(['A', 'W']);
+    if let Some(value) = own_file_calls(machine, trimmed, wide) {
+        return Some(Outcome::Value(value));
+    }
+    if machine.system_v
+        && let Some(value) = library(machine, name)
+    {
+        return Some(Outcome::Value(value));
+    }
     let base = name.trim_end_matches(['A', 'W']);
     let value = modules(loader, machine, base, wide)
         .or_else(|| memory(machine, base))
@@ -610,6 +621,34 @@ fn folded(text: Vec<u16>, fold: bool) -> Vec<u16> {
         .collect()
 }
 
+fn compare_bytes(machine: &Machine<'_>, name: &str, target: u64, source: u64) -> Option<u64> {
+    let count = argument(machine, 2)?.min(LONGEST_STRING);
+    let read = |at: u64| -> Option<Vec<u16>> {
+        (0..count)
+            .map(|index| {
+                let byte = machine.memory.read(at.wrapping_add(index), 1)?;
+                u16::try_from(byte).ok()
+            })
+            .collect()
+    };
+    let ended = |mut text: Vec<u16>| {
+        if name == "strncmp" {
+            let end = text
+                .iter()
+                .position(|&unit| unit == 0)
+                .map_or(text.len(), |at| at + 1);
+            text.truncate(end);
+        }
+        text
+    };
+    let (left, right) = (ended(read(target)?), ended(read(source)?));
+    Some(match left.cmp(&right) {
+        std::cmp::Ordering::Less => mask(32),
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    })
+}
+
 fn string_edits(machine: &mut Machine<'_>, name: &str, wide: bool) -> Option<u64> {
     let wide = wide || name.starts_with("wcs") || name.starts_with("_wcs");
     let (target, source) = (argument(machine, 0)?, argument(machine, 1)?);
@@ -629,6 +668,7 @@ fn string_edits(machine: &mut Machine<'_>, name: &str, wide: bool) -> Option<u64
             text.truncate(kept.checked_sub(1)?);
             put_units(machine, target, &text, wide).map(|()| target)
         }
+        "memcmp" | "bcmp" | "strncmp" => compare_bytes(machine, name, target, source),
         "lstrcmp" | "strcmp" | "wcscmp" | "lstrcmpi" | "_stricmp" | "_wcsicmp" | "stricmp" => {
             let fold = name.ends_with('i') || name.ends_with("icmp");
             let left = folded(units(machine, target, wide)?, fold);

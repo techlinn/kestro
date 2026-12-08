@@ -111,6 +111,7 @@ pub(crate) struct Program {
     pub(crate) user_mode: bool,
     pub(crate) offset_table: Option<u64>,
     pub(crate) overview: Option<Overview>,
+    pub(crate) source: Option<std::path::PathBuf>,
 }
 
 impl Program {
@@ -134,6 +135,7 @@ impl Program {
             user_mode: false,
             offset_table: None,
             overview: None,
+            source: None,
         }
     }
 

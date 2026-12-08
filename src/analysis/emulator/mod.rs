@@ -3,6 +3,7 @@ mod calls;
 mod exceptions;
 mod execute;
 mod extended;
+mod files;
 mod floating;
 mod format;
 mod handler;

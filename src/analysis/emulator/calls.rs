@@ -52,6 +52,7 @@ pub(crate) struct ModelledCalls<'p> {
     linux: bool,
     image: (u64, u64),
     pub(super) entry: Option<u64>,
+    source: Option<&'p std::path::Path>,
 }
 
 impl ModelledCalls<'_> {
@@ -79,6 +80,7 @@ impl<'p> ModelledCalls<'p> {
             linux: program.format == FileFormat::Elf,
             image: (base, program.image.mapped_end().saturating_sub(base)),
             entry: program.entry,
+            source: program.source.as_deref(),
         }
     }
 }
@@ -121,6 +123,7 @@ impl Loader {
             frame: None,
         };
         machine.system_v = calls.linux;
+        machine.source = calls.source.map(std::path::Path::to_path_buf);
         machine.windows = calls.windows;
         machine.memory.guard_null(calls.linux || calls.windows);
         let tokens = token_bases(loader.mode).1;
