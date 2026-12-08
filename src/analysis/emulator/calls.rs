@@ -4,8 +4,10 @@ use crate::analysis::emulator::Halt;
 use crate::analysis::emulator::apis::{Cleanup, Returns, exports, lookup, module_key};
 use crate::analysis::emulator::linux::{STACK_SPAN, thread_storage};
 use crate::analysis::emulator::machine::{Machine, mask};
+use crate::analysis::emulator::models::FILE_TIME;
 use crate::analysis::emulator::models::{Outcome, model};
-use crate::analysis::emulator::process::{Module, environment, module_image};
+use crate::analysis::emulator::process::{Module, module_image};
+use crate::analysis::emulator::windows::{LoaderLists, add_module, environment};
 use crate::analysis::hashing::FastMap;
 use crate::loader::bare_import;
 use crate::loader::{Bitness, FileFormat, Program};
@@ -14,7 +16,7 @@ const LONGEST_NAME: u64 = 256;
 const TOKEN_STEP: u64 = 0x10;
 const MODULE_SPAN: u64 = 0x10_0000;
 const MOST_MODULES: usize = 15;
-const ENVIRONMENT: u64 = 0x4000;
+const ENVIRONMENT: u64 = 0x8000;
 // Windows puts the TEB in its own 64 KiB slot below the main stack
 const ENVIRONMENT_GAP: u64 = 0x1_0000;
 const SYSTEM_MODULES: [&str; 3] = ["ntdll.dll", "kernel32.dll", "kernelbase.dll"];
@@ -87,6 +89,7 @@ pub(super) struct Loader {
     pub(super) slots: FastMap<u64, u64>,
     pub(super) threads: Vec<(u64, u64)>,
     scratch: Option<u64>,
+    lists: Option<LoaderLists>,
 }
 
 impl Loader {
@@ -101,6 +104,7 @@ impl Loader {
             slots: FastMap::default(),
             threads: Vec::new(),
             scratch: None,
+            lists: None,
         };
         machine.system_v = calls.linux;
         machine.windows = calls.windows;
@@ -120,7 +124,7 @@ impl Loader {
             thread_storage(machine)?;
         }
         if calls.windows {
-            loader.windows_process(machine, calls.image)?;
+            loader.windows_process(machine, calls.image, calls.entry.unwrap_or(0))?;
             loader.runtime_data(machine, &calls.imports)?;
         }
         Some(loader)
@@ -154,23 +158,34 @@ impl Loader {
         Some(())
     }
 
-    fn windows_process(&mut self, machine: &mut Machine<'_>, image: (u64, u64)) -> Option<()> {
+    fn windows_process(
+        &mut self,
+        machine: &mut Machine<'_>,
+        image: (u64, u64),
+        entry: u64,
+    ) -> Option<()> {
         for name in SYSTEM_MODULES {
             self.module_token(machine, name)?;
         }
-        let mut listed = vec![Module {
+        let program = Module {
             name: "program.exe".to_string(),
             base: image.0,
             size: image.1,
-        }];
-        listed.extend(self.modules.iter().map(|module| Module {
-            name: module.name.clone(),
-            base: module.base,
-            size: module.size,
+        };
+        let mut listed = vec![(program, entry)];
+        listed.extend(self.modules.iter().map(|module| {
+            let copy = Module {
+                name: module.name.clone(),
+                base: module.base,
+                size: module.size,
+            };
+            (copy, 0)
         }));
         let at = machine.memory.stack_window().0 - ENVIRONMENT_GAP;
         machine.memory.reserve(at, ENVIRONMENT);
-        machine.thread_block = Some(environment(machine, &listed, at)?);
+        let (teb, lists) = environment(machine, &listed, at, (self.ticks, FILE_TIME))?;
+        machine.thread_block = Some(teb);
+        self.lists = Some(lists);
         Some(())
     }
 
@@ -243,6 +258,9 @@ impl Loader {
         let image = module_image(self.mode, &module, &names, &targets);
         machine.memory.place(module.base, &image)?;
         module.size = u64::try_from(image.len()).ok()?;
+        if let Some(lists) = self.lists.as_mut() {
+            add_module(machine, lists, &module, 0)?;
+        }
         self.modules.push(module);
         Some(self.modules.last()?.base)
     }

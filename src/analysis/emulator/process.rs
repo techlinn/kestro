@@ -1,4 +1,3 @@
-use crate::analysis::emulator::machine::Machine;
 use crate::loader::Bitness;
 
 const HEADERS: usize = 0x200;
@@ -8,7 +7,6 @@ const EXPORT_DIRECTORY: usize = 40;
 const PROCESS_ID: u64 = 0x1000;
 const THREAD_ID: u64 = 0x1004;
 const PROCESS_HEAP: u64 = 0x0050_0000;
-const STACK_SPAN: u64 = 0x10_0000;
 
 pub(super) struct Module {
     pub(super) name: String,
@@ -112,146 +110,6 @@ pub(super) fn module_image(
     image.resize(total, 0);
     image[HEADERS..].copy_from_slice(&body[HEADERS..total]);
     image
-}
-
-struct Offsets {
-    teb_self: u64,
-    teb_ids: u64,
-    teb_peb: u64,
-    peb_image: u64,
-    peb_ldr: u64,
-    peb_heap: u64,
-    ldr_lists: u64,
-    ldr_size: u64,
-    entry_size: u64,
-    entry_base: u64,
-    entry_name: u64,
-}
-
-fn offsets(mode: Bitness) -> Offsets {
-    match mode {
-        Bitness::Bits32 => Offsets {
-            teb_self: 0x18,
-            teb_ids: 0x20,
-            teb_peb: 0x30,
-            peb_image: 0x08,
-            peb_ldr: 0x0c,
-            peb_heap: 0x18,
-            ldr_lists: 0x0c,
-            ldr_size: 0x30,
-            entry_size: 0x50,
-            entry_base: 0x18,
-            entry_name: 0x24,
-        },
-        Bitness::Bits64 => Offsets {
-            teb_self: 0x30,
-            teb_ids: 0x40,
-            teb_peb: 0x60,
-            peb_image: 0x10,
-            peb_ldr: 0x18,
-            peb_heap: 0x30,
-            ldr_lists: 0x10,
-            ldr_size: 0x58,
-            entry_size: 0x100,
-            entry_base: 0x30,
-            entry_name: 0x48,
-        },
-    }
-}
-
-fn write(machine: &mut Machine<'_>, address: u64, value: u64, len: usize) -> Option<()> {
-    let bytes = value.to_le_bytes();
-    machine.memory.place(address, bytes.get(..len)?)
-}
-
-fn unicode(machine: &mut Machine<'_>, at: u64, text: &str) -> Option<u64> {
-    let units: Vec<u8> = text
-        .encode_utf16()
-        .chain([0])
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    machine.memory.place(at, &units)?;
-    Some(at + u64::try_from(units.len()).ok()?)
-}
-
-fn link_list(machine: &mut Machine<'_>, head: u64, links: &[u64], word: usize) -> Option<()> {
-    let step = u64::try_from(word).ok()?;
-    let mut all = vec![head];
-    all.extend(links);
-    for (index, &link) in all.iter().enumerate() {
-        let next = all[(index + 1) % all.len()];
-        let previous = all[(index + all.len() - 1) % all.len()];
-        write(machine, link, next, word)?;
-        write(machine, link + step, previous, word)?;
-    }
-    Some(())
-}
-
-fn entries(
-    machine: &mut Machine<'_>,
-    at: u64,
-    modules: &[Module],
-    layout: &Offsets,
-) -> Option<(Vec<u64>, u64)> {
-    let word = machine.word();
-    let wide = u64::try_from(word).ok()?;
-    let mut strings = at + layout.entry_size * u64::try_from(modules.len()).ok()?;
-    let mut starts = Vec::new();
-    for (index, module) in modules.iter().enumerate() {
-        let entry = at + layout.entry_size * u64::try_from(index).ok()?;
-        write(machine, entry + layout.entry_base, module.base, word)?;
-        write(
-            machine,
-            entry + layout.entry_base + 2 * wide,
-            module.size,
-            4,
-        )?;
-        let length = u64::try_from(module.name.len() * 2).ok()?;
-        for name in [layout.entry_name, layout.entry_name + 2 * wide] {
-            write(machine, entry + name, length | (length + 2) << 16, 4)?;
-            write(machine, entry + name + wide, strings, word)?;
-        }
-        strings = unicode(machine, strings, &module.name)?.next_multiple_of(8);
-        starts.push(entry);
-    }
-    Some((starts, strings))
-}
-
-pub(super) fn environment(machine: &mut Machine<'_>, modules: &[Module], at: u64) -> Option<u64> {
-    let layout = offsets(machine.mode);
-    let word = machine.word();
-    let wide = u64::try_from(word).ok()?;
-    let (teb, peb, ldr, table) = (at, at + 0x1000, at + 0x2000, at + 0x3000);
-    let top = machine.registers[4];
-    write(machine, teb, if wide == 4 { 0xffff_ffff } else { 0 }, word)?;
-    write(machine, teb + wide, top, word)?;
-    write(
-        machine,
-        teb + 2 * wide,
-        top.saturating_sub(STACK_SPAN),
-        word,
-    )?;
-    write(machine, teb + layout.teb_self, teb, word)?;
-    write(machine, teb + layout.teb_ids, PROCESS_ID, word)?;
-    write(machine, teb + layout.teb_ids + wide, THREAD_ID, word)?;
-    write(machine, teb + layout.teb_peb, peb, word)?;
-    write(machine, peb + layout.peb_image, modules.first()?.base, word)?;
-    write(machine, peb + layout.peb_ldr, ldr, word)?;
-    write(machine, peb + layout.peb_heap, PROCESS_HEAP, word)?;
-    write(machine, ldr, layout.ldr_size, 4)?;
-    write(machine, ldr + 4, 1, 4)?;
-    let (starts, _) = entries(machine, table, modules, &layout)?;
-    let mut initialized: Vec<u64> = starts.iter().skip(1).copied().collect();
-    if initialized.len() > 2 {
-        initialized.swap(1, 2);
-    }
-    for list in 0..3u64 {
-        let head = ldr + layout.ldr_lists + list * 2 * wide;
-        let chosen = if list == 2 { &initialized } else { &starts };
-        let links: Vec<u64> = chosen.iter().map(|entry| entry + list * 2 * wide).collect();
-        link_list(machine, head, &links, word)?;
-    }
-    Some(teb)
 }
 
 pub(super) const fn process_heap() -> u64 {

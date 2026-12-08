@@ -12,6 +12,7 @@ mod packed;
 mod process;
 mod queries;
 mod vector;
+mod windows;
 mod x87;
 
 use std::collections::BTreeSet;

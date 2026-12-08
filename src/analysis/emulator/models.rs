@@ -3,15 +3,16 @@ use crate::analysis::emulator::linux::{record_action, record_handler};
 use crate::analysis::emulator::machine::{Machine, mask};
 use crate::analysis::emulator::process::{ids, process_heap};
 use crate::analysis::emulator::queries::query;
-use crate::loader::ordinal_name;
+use crate::analysis::emulator::windows::{
+    BUILD, COMMAND_LINE, IMAGE_PATH, MAJOR, MINOR, PLATFORM, PROCESSORS,
+};
+use crate::loader::{Bitness, ordinal_name};
 
 const MOST_COPIED: u64 = 0x400_0000;
 const NO_MORE_ITEMS: u64 = 259;
-const FILE_TIME: u64 = 0x01db_0000_0000_0000;
+pub(super) const FILE_TIME: u64 = 0x01db_0000_0000_0000;
 const COUNTER_FREQUENCY: u64 = 10_000_000;
 const TICK_STEP: u64 = 16;
-const MODULE_PATH: &str = "C:\\Windows\\program.exe";
-const COMMAND_LINE: &str = "program.exe";
 
 pub(super) enum Outcome {
     Value(u64),
@@ -31,6 +32,7 @@ pub(super) fn model(loader: &mut Loader, machine: &mut Machine<'_>, name: &str) 
     let value = modules(loader, machine, base, wide)
         .or_else(|| memory(machine, base))
         .or_else(|| query(loader, machine, base))
+        .or_else(|| system(machine, base))
         .or_else(|| copies(machine, base))
         .or_else(|| time(loader, machine, base))
         .or_else(|| process(loader, machine, base, wide));
@@ -49,6 +51,56 @@ fn signals(machine: &mut Machine<'_>, name: &str) -> Option<u64> {
         "sigaction" | "__sigaction" => {
             record_action(machine, signal, second)?;
             Some(0)
+        }
+        _ => None,
+    }
+}
+
+fn store(machine: &mut Machine<'_>, address: u64, value: u64, len: usize) -> Option<()> {
+    let ip = machine.ip;
+    machine.memory.write(address, len, value, ip)
+}
+
+fn version_record(machine: &mut Machine<'_>, record: u64) -> Option<()> {
+    store(machine, record + 4, MAJOR, 4)?;
+    store(machine, record + 8, MINOR, 4)?;
+    store(machine, record + 12, BUILD, 4)?;
+    store(machine, record + 16, PLATFORM, 4)
+}
+
+fn system_info(machine: &mut Machine<'_>, record: u64) -> Option<()> {
+    let word = machine.word();
+    let wide = u64::try_from(word).ok()?;
+    let (kind, processor, highest) = match machine.mode {
+        Bitness::Bits64 => (9, 8664, 0x7fff_fffe_ffff),
+        Bitness::Bits32 => (0, 586, 0x7ffe_ffff),
+    };
+    store(machine, record, kind, 4)?;
+    store(machine, record + 4, 0x1000, 4)?;
+    store(machine, record + 8, 0x1_0000, word)?;
+    store(machine, record + 8 + wide, highest, word)?;
+    store(machine, record + 8 + 2 * wide, (1 << PROCESSORS) - 1, word)?;
+    let rest = record + 8 + 3 * wide;
+    store(machine, rest, PROCESSORS, 4)?;
+    store(machine, rest + 4, processor, 4)?;
+    store(machine, rest + 8, 0x1_0000, 4)?;
+    store(machine, rest + 12, 6, 2)?;
+    store(machine, rest + 14, 0x9e0a, 2)
+}
+
+fn system(machine: &mut Machine<'_>, name: &str) -> Option<u64> {
+    let first = argument(machine, 0)?;
+    match name {
+        "GetVersion" => Some(BUILD << 16 | MINOR << 8 | MAJOR),
+        "GetVersionEx" => version_record(machine, first).map(|()| 1),
+        "RtlGetVersion" => version_record(machine, first).map(|()| 0),
+        "GetSystemInfo" | "GetNativeSystemInfo" => system_info(machine, first).map(|()| 0),
+        "IsWow64Process" => store(machine, argument(machine, 1)?, 0, 4).map(|()| 1),
+        "RtlGetNtVersionNumbers" => {
+            let (minor, build) = (argument(machine, 1)?, argument(machine, 2)?);
+            store(machine, first, MAJOR, 4)?;
+            store(machine, minor, MINOR, 4)?;
+            store(machine, build, BUILD | 0xf000_0000, 4).map(|()| 0)
         }
         _ => None,
     }
@@ -101,8 +153,8 @@ fn modules(loader: &mut Loader, machine: &mut Machine<'_>, name: &str, wide: boo
         "GetProcAddress" | "LdrGetProcedureAddress" => procedure_address(loader, machine),
         "GetModuleFileName" => {
             let buffer = argument(machine, 1)?;
-            put_text(machine, buffer, MODULE_PATH, wide)?;
-            u64::try_from(MODULE_PATH.len()).ok()
+            put_text(machine, buffer, IMAGE_PATH, wide)?;
+            u64::try_from(IMAGE_PATH.len()).ok()
         }
         _ => None,
     }
