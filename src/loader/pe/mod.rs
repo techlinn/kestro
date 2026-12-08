@@ -4,6 +4,8 @@ mod coff_symbols;
 mod exports;
 mod headers;
 mod imports;
+
+pub(crate) use imports::ordinal_name;
 mod load_config;
 mod mapping;
 mod overview;

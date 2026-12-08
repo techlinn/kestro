@@ -1,6 +1,7 @@
 use crate::analysis::emulator::calls::{Loader, argument, text};
 use crate::analysis::emulator::machine::{Machine, mask};
 use crate::analysis::emulator::process::{ids, process_heap};
+use crate::loader::ordinal_name;
 
 const MOST_COPIED: u64 = 0x400_0000;
 const NO_MORE_ITEMS: u64 = 259;
@@ -76,7 +77,7 @@ fn procedure_address(loader: &mut Loader, machine: &mut Machine<'_>) -> Option<u
     let module = loader.module_name(argument(machine, 0)?).to_string();
     let pointer = argument(machine, 1)?;
     let function = if pointer < 0x1_0000 {
-        format!("#{pointer}")
+        ordinal_name(&module, pointer)
     } else {
         text(machine, pointer, false)?
     };

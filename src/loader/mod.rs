@@ -21,6 +21,7 @@ use std::path::Path;
 pub(crate) use demangle::{may_be_mangled, shown_name};
 pub(crate) use image::{Bitness, Image, Region};
 pub(crate) use overview::{LayoutRow, Overview, counted_noun};
+pub(crate) use pe::ordinal_name;
 pub(crate) use program::{
     FileFormat, Origin, Program, RANK_GENERATED, Root, RootKind, bare_import,
 };

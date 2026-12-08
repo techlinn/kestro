@@ -162,7 +162,9 @@ fn hint_name(image: &Image, thunk: u64) -> String {
     printable_name(raw)
 }
 
-fn ordinal_name(module: &str, ordinal: u64) -> String {
+pub(crate) fn ordinal_name(module: &str, ordinal: u64) -> String {
+    let lower = module.to_ascii_lowercase();
+    let module = lower.strip_suffix(".dll").unwrap_or(&lower);
     let wanted = ordinal.to_string();
     ORDINALS
         .lines()
