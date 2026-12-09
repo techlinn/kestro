@@ -21,6 +21,7 @@ pub(crate) enum SourceMode {
 #[derive(Clone)]
 pub(crate) struct SourceSettings {
     pub(crate) mode: SourceMode,
+    pub(crate) numbers: bool,
     pub(crate) prefix: Option<String>,
     pub(crate) strip: usize,
 }
@@ -124,7 +125,25 @@ impl<'d> SourceView<'d> {
             .map_or("?", String::as_str)
     }
 
-    fn line_text(&self, file: u32, line: u32) -> Option<&str> {
+    pub(super) fn record(&self, address: u64) -> Option<(u32, u32, u32)> {
+        let row = self.debug.rows_at(address).last()?;
+        (row.line != 0 && !row.is_end()).then_some((row.file, row.line, row.discriminator))
+    }
+
+    pub(super) fn innermost(&self, address: u64) -> Option<&'d str> {
+        self.containing(address)
+            .last()
+            .map(|inline| inline.name.as_str())
+    }
+
+    pub(super) fn path(&self, file: u32) -> &str {
+        usize::try_from(file)
+            .ok()
+            .and_then(|at| self.paths.get(at))
+            .map_or("?", String::as_str)
+    }
+
+    pub(super) fn line_text(&self, file: u32, line: u32) -> Option<&str> {
         let at = usize::try_from(file).ok()?;
         let lines = self
             .loaded

@@ -28,6 +28,7 @@ struct State {
     address: u64,
     file: u64,
     line: u64,
+    discriminator: u64,
     statement: bool,
 }
 
@@ -219,6 +220,7 @@ fn emit(rows: &mut Vec<Row>, state: State, mapped: &[u32], end: bool) {
         address: state.address,
         file,
         line,
+        discriminator: u32::try_from(state.discriminator).unwrap_or(0),
         flags,
     });
 }
@@ -228,6 +230,7 @@ fn fresh(header: &Header) -> State {
         address: 0,
         file: 1,
         line: 1,
+        discriminator: 0,
         statement: header.statement,
     }
 }
@@ -241,6 +244,7 @@ fn run(program: &mut Reader<'_>, header: &Header, mapped: &mut Vec<u32>, rows: &
         let advanced = if opcode >= header.opcode_base {
             special(opcode, header, &mut state);
             emit(rows, state, mapped, false);
+            state.discriminator = 0;
             Some(())
         } else if opcode == 0 {
             extended(program, header, &mut state, (mapped, rows))
@@ -278,6 +282,7 @@ fn extended(
             *state = fresh(header);
         }
         2 => state.address = inner.fixed(length.checked_sub(1)?.min(8))?,
+        4 => state.discriminator = inner.uleb()?,
         3 if header.version < 5 => mapped.push(u32::MAX),
         _ => {}
     }
@@ -292,7 +297,10 @@ fn standard(
     (mapped, rows): (&mut Vec<u32>, &mut Vec<Row>),
 ) -> Option<()> {
     match opcode {
-        1 => emit(rows, *state, mapped, false),
+        1 => {
+            emit(rows, *state, mapped, false);
+            state.discriminator = 0;
+        }
         2 => {
             state.address = state
                 .address

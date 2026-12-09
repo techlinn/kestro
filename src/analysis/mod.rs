@@ -147,4 +147,12 @@ impl<'p> Disassembly<'p> {
     pub(super) fn import(&self, slot: u64) -> Option<&'p str> {
         self.names.import(slot)
     }
+
+    pub(super) fn label_before(&self, address: u64) -> Option<(u64, &'p str)> {
+        self.names.label_before(address)
+    }
+
+    pub(super) fn label_from(&self, address: u64) -> Option<(u64, &'p str)> {
+        self.names.label_from(address)
+    }
 }

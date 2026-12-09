@@ -203,6 +203,19 @@ impl<'p> Names<'p> {
             .map(|_| Label::Function(address))
     }
 
+    pub(super) fn label_before(&self, address: u64) -> Option<(u64, &'p str)> {
+        let after = self.labels.partition_point(|entry| entry.0 <= address);
+        after
+            .checked_sub(1)
+            .and_then(|at| self.labels.get(at))
+            .copied()
+    }
+
+    pub(super) fn label_from(&self, address: u64) -> Option<(u64, &'p str)> {
+        let at = self.labels.partition_point(|entry| entry.0 < address);
+        self.labels.get(at).copied()
+    }
+
     pub(super) fn first_name_from(&self, address: u64) -> usize {
         self.labels.partition_point(|entry| entry.0 < address)
     }

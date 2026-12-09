@@ -28,6 +28,7 @@ pub(crate) struct Row {
     pub(crate) address: u64,
     pub(crate) file: u32,
     pub(crate) line: u32,
+    pub(crate) discriminator: u32,
     pub(crate) flags: u8,
 }
 

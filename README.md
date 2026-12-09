@@ -44,6 +44,8 @@ kestro --json app.exe | jq '.lines[] | select(.kind == "junk")'
 
 Common objdump flags work too, combined ones like `-drw` included. Output is colored and paged on a terminal, and plain text when piped or with `NO_COLOR` set.
 
+To use kestro where a tool runs `objdump`, link it under that name (`ln -s $(command -v kestro) ~/bin/objdump`) or pass `--objdump-format`. The output follows GNU objdump's layout, symbols and spelling; on a normal build it matches byte for byte, and where the code hides instructions it shows the instructions kestro found, with junk as `.byte`. `perf annotate --objdump=PATH` takes the link directly.
+
 When a call goes to one of about 9,500 Windows API or C library functions, the instructions that set its arguments in the same block get the parameter name as a comment, such as `push 3  ; dwCreationDisposition` or `lea rdi, [0x2017]  ; s "usage"`. The names come from the MinGW-w64 and glibc headers. The scan stops at the start of the block and at an earlier call, so an argument set on another path stays unnamed. In JSON the same name is the `argument` field of the code line.
 
 <details>
@@ -87,6 +89,7 @@ When a call goes to one of about 9,500 Windows API or C library functions, the i
 | `--amd` | decode as an AMD CPU does (default is Intel) |
 | `--no-pager` | never page the output |
 | `--visualize-jumps[=STYLE]` | draw the jumps inside each function as arrows in a fixed gutter before the instruction, loops in their own line style; STYLE is color, unicode or off (GNU objdump's spelling, extended-color works too) |
+| `--objdump-format` | write the listing the way GNU objdump -d does, byte for byte where it can, for perf annotate, Compiler Explorer and scripts; AT&T syntax and raw bytes by default, and on when kestro runs as objdump |
 | `--color[=WHEN]` | colour the listing: always, auto or never (default auto, which honours NO_COLOR, CLICOLOR_FORCE and CLICOLOR=0); --color alone means always |
 | `-h`, `--help` | show this help |
 | `-V`, `--version` | show the version |

@@ -104,6 +104,11 @@ usage: kestro [options] <file> [function | import | address]
                        draw the jumps inside each function as arrows in a
                        fixed gutter before the instruction, loops in their
                        own line style; STYLE is color, unicode or off
+      --objdump-format
+                       write the listing the way GNU objdump -d does, byte
+                       for byte where it can, for perf annotate, Compiler
+                       Explorer and scripts; AT&T syntax and raw bytes by
+                       default, and on when kestro runs as objdump
       --color[=WHEN]   colour the listing: always, auto or never (default
                        auto, which honours NO_COLOR, CLICOLOR_FORCE and
                        CLICOLOR=0); --color alone means always
@@ -136,8 +141,9 @@ examples:
 
 const DEBUG_DIRECTORY: &str = "/usr/lib/debug";
 
-const NO_VALUE: [&str; 31] = [
+const NO_VALUE: [&str; 32] = [
     "--check",
+    "--objdump-format",
     "--graph",
     "--xrefs",
     "--xrefs-from",
@@ -198,7 +204,8 @@ struct Arguments {
     hex: Option<Vec<u8>>,
     function: Option<String>,
     columns: Columns,
-    syntax: Syntax,
+    instruction_bytes: Option<bool>,
+    syntax: Option<Syntax>,
     json: bool,
     jsonl: bool,
     mode: Mode,
@@ -221,9 +228,7 @@ struct Arguments {
     section: Option<String>,
     machine: Option<String>,
     target: Option<String>,
-    source: SourceMode,
-    prefix: Option<String>,
-    prefix_strip: usize,
+    source: SourceSettings,
     debug_directories: Vec<PathBuf>,
     depth: usize,
     arrows: ArrowStyle,
@@ -243,26 +248,32 @@ enum Command {
 
 impl Arguments {
     fn into_options(self) -> Options {
+        let gnu = self.mode == Mode::Objdump;
+        let default_syntax = if gnu { Syntax::Att } else { Syntax::Intel };
+        let columns = Columns {
+            bytes: self.instruction_bytes.unwrap_or(gnu),
+            addresses: self.columns.addresses,
+        };
+        let debug_directories = (self.source.mode != SourceMode::Off || self.source.numbers)
+            .then_some(())
+            .map(|()| {
+                let mut directories = self.debug_directories.clone();
+                directories.push(PathBuf::from(DEBUG_DIRECTORY));
+                directories
+            });
         let view = View {
             mode: self.mode,
             json: self.json,
             jsonl: self.jsonl,
-            syntax: self.syntax,
-            columns: self.columns,
+            syntax: self.syntax.unwrap_or(default_syntax),
+            columns,
             pager: self.pager,
             color: self.color,
-            source: SourceSettings {
-                mode: self.source,
-                prefix: self.prefix,
-                strip: self.prefix_strip,
-            },
+            source: self.source,
             depth: self.depth,
             arrows: self.arrows,
         };
         let base = self.base.unwrap_or(0);
-        let mut directories = self.debug_directories;
-        directories.push(PathBuf::from(DEBUG_DIRECTORY));
-        let debug_directories = (self.source != SourceMode::Off).then_some(directories);
         Options {
             against: self.against,
             corpus: self.corpus,
@@ -297,6 +308,7 @@ pub(crate) enum Invocation {
     Diff(Options, PathBuf),
     Help,
     Version(bool),
+    ObjdumpVersion,
     Completions(Shell),
     Manual,
 }
@@ -311,7 +323,8 @@ fn blank_arguments() -> Arguments {
             bytes: false,
             addresses: true,
         },
-        syntax: Syntax::Intel,
+        instruction_bytes: None,
+        syntax: None,
         json: false,
         jsonl: false,
         mode: Mode::Listing,
@@ -334,9 +347,12 @@ fn blank_arguments() -> Arguments {
         section: None,
         machine: None,
         target: None,
-        source: SourceMode::Off,
-        prefix: None,
-        prefix_strip: 0,
+        source: SourceSettings {
+            mode: SourceMode::Off,
+            numbers: false,
+            prefix: None,
+            strip: 0,
+        },
         debug_directories: Vec::new(),
         depth: 1,
         arrows: ArrowStyle::Off,
@@ -345,8 +361,12 @@ fn blank_arguments() -> Arguments {
 
 pub(crate) fn parse_arguments(
     arguments: impl Iterator<Item = OsString>,
+    objdump: bool,
 ) -> Result<Invocation, String> {
     let mut options = blank_arguments();
+    if objdump {
+        options.mode = Mode::Objdump;
+    }
     let mut positional = Vec::new();
     let mut arguments = arguments;
 
@@ -367,13 +387,14 @@ pub(crate) fn parse_arguments(
         }
     }
     if let Some(early) = options.early {
-        return Ok(early_invocation(early, options.verbosity));
+        return Ok(early_invocation(early, (options.verbosity, options.mode)));
     }
     finish(options, positional)
 }
 
-fn early_invocation(early: Invocation, verbosity: u8) -> Invocation {
+fn early_invocation(early: Invocation, (verbosity, mode): (u8, Mode)) -> Invocation {
     match early {
+        Invocation::Version(_) if mode == Mode::Objdump => Invocation::ObjdumpVersion,
         Invocation::Version(_) => Invocation::Version(verbosity > 0),
         other => other,
     }
@@ -407,7 +428,7 @@ fn finish(mut options: Arguments, positional: Vec<OsString>) -> Result<Invocatio
     };
     let whole = !matches!(
         options.mode,
-        Mode::Listing | Mode::Graph | Mode::ReferencesTo | Mode::ReferencesFrom
+        Mode::Listing | Mode::Graph | Mode::ReferencesTo | Mode::ReferencesFrom | Mode::Objdump
     );
     if whole && !hex {
         options.more = positional.by_ref().map(PathBuf::from).collect();
@@ -572,8 +593,8 @@ fn apply_flag(
         return Ok(());
     }
     match name {
-        "--bytes" => options.columns.bytes = true,
-        "--att" => options.syntax = Syntax::Att,
+        "--bytes" => options.instruction_bytes = Some(true),
+        "--att" => options.syntax = Some(Syntax::Att),
         "--json" => options.json = true,
         "--jsonl" => {
             options.json = true;
@@ -632,13 +653,13 @@ fn objdump_flag(
     value: &mut dyn FnMut() -> Result<String, String>,
 ) -> Result<bool, String> {
     match name {
-        "--show-raw-insn" => options.columns.bytes = true,
-        "--no-show-raw-insn" => options.columns.bytes = false,
+        "--show-raw-insn" => options.instruction_bytes = Some(true),
+        "--no-show-raw-insn" => options.instruction_bytes = Some(false),
         "--no-addresses" => options.columns.addresses = false,
         "--adjust-vma" => options.base = Some(adjust_vma(&value()?)?),
         "--disassemble" => options.function = inline.map(str::to_string),
         "--disassembler-options" | "--x86-asm-syntax" => {
-            options.syntax = parse_syntax(&value()?, options.syntax);
+            options.syntax = chosen_syntax(&value()?, options.syntax);
         }
         "--disassemble-symbols" => options.function = Some(one_symbol(&value()?)?),
         "--insn-width" => _ = value()?,
@@ -647,12 +668,12 @@ fn objdump_flag(
         "--section" => options.section = Some(value()?),
         "--architecture" => options.machine = Some(value()?),
         "--target" => options.target = Some(value()?),
-        "--source" => options.source = SourceMode::Text,
-        "--line-numbers" if options.source == SourceMode::Off => options.source = SourceMode::Lines,
-        "--prefix" => options.prefix = Some(value()?),
+        "--source" => options.source.mode = SourceMode::Text,
+        "--line-numbers" => line_numbers(&mut options.source),
+        "--prefix" => options.source.prefix = Some(value()?),
         "--prefix-strip" => {
             let level = value()?;
-            options.prefix_strip = level
+            options.source.strip = level
                 .parse()
                 .map_err(|_| format!("--prefix-strip needs a number, not {level}"))?;
         }
@@ -665,12 +686,7 @@ fn objdump_flag(
                 .filter(|&depth| depth > 0)
                 .ok_or(format!("--depth needs a number above 0, not {depth}"))?;
         }
-        "--wide"
-        | "--disassemble-all"
-        | "--reloc"
-        | "--demangle"
-        | "--line-numbers"
-        | "--disassemble-zeroes" => {}
+        "--wide" | "--disassemble-all" | "--reloc" | "--demangle" | "--disassemble-zeroes" => {}
         _ => return Ok(false),
     }
     Ok(true)
@@ -689,13 +705,13 @@ fn apply_machine(options: &mut Arguments) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_machine(machine: &str, syntax: &mut Syntax) -> Result<Bitness, String> {
+fn parse_machine(machine: &str, syntax: &mut Option<Syntax>) -> Result<Bitness, String> {
     let (architecture, intel) = match machine.strip_suffix(":intel") {
         Some(architecture) => (architecture, true),
         None => (machine, false),
     };
     if intel {
-        *syntax = Syntax::Intel;
+        *syntax = Some(Syntax::Intel);
     }
     match architecture {
         "i386:x86-64" | "x86-64" | "i386:x64-32" => Ok(Bitness::Bits64),
@@ -749,6 +765,7 @@ fn mode_flag(options: &mut Arguments, name: &str) -> Result<bool, String> {
         "--check" => Mode::Check,
         "--xrefs" => Mode::ReferencesTo,
         "--xrefs-from" => Mode::ReferencesFrom,
+        "--objdump-format" => Mode::Objdump,
         _ => return Ok(false),
     };
     set_mode(options, mode)?;
@@ -784,13 +801,16 @@ fn apply_short(
     let letters = flag.get(1..).unwrap_or_default();
     for (at, letter) in letters.char_indices() {
         match letter {
-            'b' => options.columns.bytes = true,
+            'b' => options.instruction_bytes = Some(true),
             'h' => _ = options.early.get_or_insert(Invocation::Help),
             'V' => _ = options.early.get_or_insert(Invocation::Version(false)),
+            'v' if options.mode == Mode::Objdump => {
+                _ = options.early.get_or_insert(Invocation::Version(false));
+            }
             'v' => options.verbosity = options.verbosity.saturating_add(1),
-            'S' => options.source = SourceMode::Text,
-            'l' if options.source == SourceMode::Off => options.source = SourceMode::Lines,
-            'd' | 'D' | 'r' | 'w' | 'C' | 'l' | 'z' => {}
+            'S' => options.source.mode = SourceMode::Text,
+            'l' => line_numbers(&mut options.source),
+            'd' | 'D' | 'r' | 'w' | 'C' | 'z' => {}
             'M' | 'j' | 'm' => {
                 let attached = letters.get(at + 1..).unwrap_or_default();
                 return short_value(options, (letter, attached), rest);
@@ -817,7 +837,7 @@ fn short_value(
     match letter {
         'j' => options.section = Some(value),
         'm' => options.machine = Some(value),
-        _ => options.syntax = parse_syntax(&value, options.syntax),
+        _ => options.syntax = chosen_syntax(&value, options.syntax),
     }
     Ok(())
 }
@@ -828,6 +848,21 @@ fn parse_bitness(text: &str) -> Result<Bitness, String> {
         "64" => Ok(Bitness::Bits64),
         _ => Err("--raw takes 32 or 64".to_string()),
     }
+}
+
+fn line_numbers(source: &mut SourceSettings) {
+    source.numbers = true;
+    if source.mode == SourceMode::Off {
+        source.mode = SourceMode::Lines;
+    }
+}
+
+fn chosen_syntax(text: &str, current: Option<Syntax>) -> Option<Syntax> {
+    let intel = parse_syntax(text, Syntax::Intel);
+    if intel == parse_syntax(text, Syntax::Att) {
+        return Some(intel);
+    }
+    current
 }
 
 fn parse_syntax(text: &str, current: Syntax) -> Syntax {

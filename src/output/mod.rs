@@ -2,6 +2,7 @@ mod arguments;
 mod arrows;
 mod findings;
 mod function_list;
+mod gnu;
 mod graph;
 mod json;
 mod overview;
@@ -40,6 +41,7 @@ pub(crate) enum Mode {
     Check,
     ReferencesTo,
     ReferencesFrom,
+    Objdump,
 }
 
 #[derive(Clone, Copy)]
@@ -101,6 +103,15 @@ pub(super) fn show(
             graph::write_graph(disassembly, (selection, file), (view.syntax, json), out)
         }
         (Mode::ReferencesTo | Mode::ReferencesFrom, _) => Ok(()),
+        (Mode::Objdump, _) => {
+            let gnu = gnu::GnuView {
+                syntax: view.syntax,
+                bytes: view.columns.bytes,
+                addresses: view.columns.addresses,
+                source: &view.source,
+            };
+            gnu::write_gnu(disassembly, (selection, file), &gnu, out)
+        }
     };
     quiet_when_reader_left(written.and(output.finish()))
 }
