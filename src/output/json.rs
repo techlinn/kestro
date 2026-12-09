@@ -5,6 +5,7 @@ use iced_x86::{FlowControl, Formatter, Instruction, OpKind};
 
 use crate::analysis::{Disassembly, Evidence, Label, Line, LineKind, ReferenceIndex, Selection};
 use crate::loader::{DebugInfo, FileFormat, shown_name};
+use crate::output::arguments::{ArgumentWindow, Held};
 use crate::output::parts::write_parts;
 use crate::output::push_hex_byte;
 use crate::output::text::{Syntax, instruction_formatter, note_text};
@@ -49,11 +50,21 @@ pub(super) fn write_json(
             names: &mut names,
             debug,
         };
-        disassembly.each_line_in(part, selection, &mut |line| {
+        let mut window = ArgumentWindow::new(disassembly);
+        let mut emit = |held: &Held<'_>, text: &mut String| {
             text.push_str(before);
-            push_line(text, &mut context, line, formatter.as_mut());
+            push_line(text, &mut context, held, formatter.as_mut());
             text.push_str(after);
+        };
+        disassembly.each_line_in(part, selection, &mut |line| {
+            window.push(line, disassembly, &xrefs);
+            while let Some(held) = window.ready() {
+                emit(&held, text);
+            }
         });
+        while let Some(held) = window.rest() {
+            emit(&held, text);
+        }
     })?;
     if lines {
         return Ok(());
@@ -82,9 +93,10 @@ struct LineContext<'c, 'd> {
 fn push_line(
     text: &mut String,
     context: &mut LineContext<'_, '_>,
-    line: &Line<'_>,
+    held: &Held<'_>,
     formatter: &mut dyn Formatter,
 ) {
+    let line = &held.line;
     let kind = match line.kind {
         LineKind::Section => "section",
         LineKind::Function => "function",
@@ -112,7 +124,13 @@ fn push_line(
             push_label(text, line.name);
             push_xrefs(text, context.xrefs, line.address);
         }
-        LineKind::Code => push_code(text, context, line, formatter),
+        LineKind::Code => {
+            push_code(text, context, line, formatter);
+            if let Some(name) = held.argument {
+                text.push_str(",\"argument\":");
+                push_string(text, name);
+            }
+        }
         LineKind::Elided | LineKind::Padding => {
             let _ = write!(text, ",\"size\":{}", line.bytes.len());
         }

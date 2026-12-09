@@ -43,6 +43,8 @@ kestro --json app.exe | jq '.lines[] | select(.kind == "junk")'
 
 Common objdump flags work too, combined ones like `-drw` included. Output is colored and paged on a terminal, and plain text when piped or with `NO_COLOR` set.
 
+When a call goes to one of about 9,500 Windows API or C library functions, the instructions that set its arguments in the same block get the parameter name as a comment, such as `push 3  ; dwCreationDisposition` or `lea rdi, [0x2017]  ; s "usage"`. The names come from the MinGW-w64 and glibc headers. The scan stops at the start of the block and at an earlier call, so an argument set on another path stays unnamed. In JSON the same name is the `argument` field of the code line.
+
 <details>
 <summary>Every option</summary>
 

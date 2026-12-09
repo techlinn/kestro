@@ -1,3 +1,4 @@
+mod arguments;
 mod findings;
 mod function_list;
 mod graph;

@@ -31,6 +31,7 @@ pub(crate) enum Selection {
     Span(u64, u64),
 }
 
+#[derive(Clone)]
 pub(crate) struct Line<'l> {
     pub(crate) address: u64,
     pub(crate) kind: LineKind,
@@ -64,7 +65,7 @@ struct Cursor<'p> {
     label: usize,
 }
 
-type Emit<'e> = &'e mut dyn FnMut(&Line<'_>);
+type Emit<'e, 'l> = &'e mut dyn FnMut(&Line<'l>);
 
 impl Disassembly<'_> {
     pub(crate) fn select(&self, query: &str, as_address: Option<u64>) -> Result<Selection, String> {
@@ -175,7 +176,7 @@ impl Disassembly<'_> {
         parts
     }
 
-    pub(crate) fn each_line_in(&self, part: Part, selection: Selection, emit: Emit<'_>) {
+    pub(crate) fn each_line_in<'s>(&'s self, part: Part, selection: Selection, emit: Emit<'_, 's>) {
         let region = &self.program.image.regions()[part.region];
         if selection == Selection::Everything && part.start == region.start {
             emit(&Self::plain_line(
@@ -243,7 +244,7 @@ impl Disassembly<'_> {
         }
     }
 
-    fn part_lines(&self, part: Part, selection: Selection, emit: Emit<'_>) {
+    fn part_lines<'s>(&'s self, part: Part, selection: Selection, emit: Emit<'_, 's>) {
         let image = &self.program.image;
         let Some(first) = Place::at(image, part.start) else {
             return;
@@ -285,13 +286,13 @@ impl Disassembly<'_> {
         self.close_gap(&mut cursor, end, false, emit);
     }
 
-    fn code_line(
-        &self,
+    fn code_line<'s>(
+        &'s self,
         cursor: &mut Cursor<'_>,
         address: u64,
         place: Place,
         selection: Selection,
-        emit: Emit<'_>,
+        emit: Emit<'_, 's>,
     ) {
         let mark = self.flow.map().marks(place);
         let len = self.flow.map().instruction_len(place);
@@ -345,7 +346,13 @@ impl Disassembly<'_> {
         });
     }
 
-    fn label_line(&self, cursor: &mut Cursor<'_>, address: u64, mark: Marks, emit: Emit<'_>) {
+    fn label_line<'s>(
+        &'s self,
+        cursor: &mut Cursor<'_>,
+        address: u64,
+        mark: Marks,
+        emit: Emit<'_, 's>,
+    ) {
         if mark.has(Flag::FunctionEntry) && !self.is_merged(address) {
             return;
         }
@@ -362,14 +369,14 @@ impl Disassembly<'_> {
         self.flow.merged().binary_search(&address).is_ok()
     }
 
-    fn function_header(
-        &self,
+    fn function_header<'s>(
+        &'s self,
         cursor: &mut Cursor<'_>,
         address: u64,
         mark: Marks,
         owner: u32,
         selection: Selection,
-        emit: Emit<'_>,
+        emit: Emit<'_, 's>,
     ) {
         let by_use = matches!(selection, Selection::ImportUses(..));
         let entry = match self.flow.calls().entry(owner) {
@@ -386,7 +393,13 @@ impl Disassembly<'_> {
         ));
     }
 
-    fn close_gap(&self, cursor: &mut Cursor<'_>, end: u64, code_follows: bool, emit: Emit<'_>) {
+    fn close_gap<'s>(
+        &'s self,
+        cursor: &mut Cursor<'_>,
+        end: u64,
+        code_follows: bool,
+        emit: Emit<'_, 's>,
+    ) {
         let Some(start) = cursor.gap_start.take() else {
             return;
         };
@@ -414,7 +427,7 @@ impl Disassembly<'_> {
         Self::gap_lines(start, kind, bytes, emit);
     }
 
-    fn gap_lines(start: u64, kind: LineKind, bytes: &[u8], emit: Emit<'_>) {
+    fn gap_lines<'s>(start: u64, kind: LineKind, bytes: &'s [u8], emit: Emit<'_, 's>) {
         let line = |address: u64, kind: LineKind, bytes| Line {
             bytes,
             ..Self::plain_line(address, kind, Label::Name(""))

@@ -8,12 +8,13 @@ use crate::analysis::{
     linux_system_call,
 };
 use crate::loader::whole_string;
+use crate::output::arguments::{ArgumentWindow, Held};
 use crate::output::parts::write_parts;
 use crate::output::push_hex_byte;
 use crate::output::source::{
     SourceMode, SourceSettings, SourceState, SourceView, before_code, no_source_note,
 };
-use crate::output::tokens::{BOLD, DIM, GREEN, RED, RESET, ShownNames, TokenSink, YELLOW};
+use crate::output::tokens::{BOLD, CYAN, DIM, GREEN, RED, RESET, ShownNames, TokenSink, YELLOW};
 
 const MNEMONIC_COLUMN: u32 = 8;
 const BYTES_COLUMN: usize = 25;
@@ -74,8 +75,8 @@ pub(super) fn write_text(
     Ok(())
 }
 
-fn write_listing<'d>(
-    disassembly: &Disassembly<'d>,
+fn write_listing<'s, 'd>(
+    disassembly: &'s Disassembly<'d>,
     (selection, source): (Selection, Option<&SourceView<'d>>),
     style: TextStyle,
     out: &mut dyn Write,
@@ -89,11 +90,11 @@ fn write_listing<'d>(
         let mut formatter = instruction_formatter(style.syntax);
         let mut names = ShownNames::default();
         let mut state = SourceState::default();
-        disassembly.each_line_in(part, selection, &mut |line| {
-            if matches!(line.kind, LineKind::Section | LineKind::Function) {
+        let mut window = ArgumentWindow::new(disassembly);
+        let mut emit = |held: Held<'s>, text: &mut String| {
+            if matches!(held.line.kind, LineKind::Section | LineKind::Function) {
                 text.push('\n');
             }
-
             let mut writer = LineWriter {
                 disassembly,
                 xrefs: &xrefs,
@@ -102,10 +103,20 @@ fn write_listing<'d>(
                 digits,
                 text,
                 source: source.map(|view| (view, &mut state)),
+                argument: held.argument,
             };
-            writer.write_line(line, formatter.as_mut());
+            writer.write_line(&held.line, formatter.as_mut());
             text.push('\n');
+        };
+        disassembly.each_line_in(part, selection, &mut |line| {
+            window.push(line, disassembly, &xrefs);
+            while let Some(held) = window.ready() {
+                emit(held, text);
+            }
         });
+        while let Some(held) = window.rest() {
+            emit(held, text);
+        }
     })
 }
 
@@ -153,6 +164,7 @@ struct LineWriter<'w, 'd> {
     digits: usize,
     text: &'w mut String,
     source: Option<(&'w SourceView<'d>, &'w mut SourceState<'d>)>,
+    argument: Option<&'static str>,
 }
 
 impl LineWriter<'_, '_> {
@@ -298,10 +310,18 @@ impl LineWriter<'_, '_> {
     }
 
     fn notes(&mut self, line: &Line<'_>) {
-        if line.inside.is_none() && line.note.is_none() && line.string.is_none() {
+        if line.inside.is_none()
+            && line.note.is_none()
+            && line.string.is_none()
+            && self.argument.is_none()
+        {
             return;
         }
         self.put("  ;", DIM);
+        if let Some(name) = self.argument {
+            self.text.push(' ');
+            self.put(name, CYAN);
+        }
         if let Some(outer) = line.inside {
             self.text.push(' ');
             self.open(RED);
