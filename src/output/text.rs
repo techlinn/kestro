@@ -10,6 +10,9 @@ use crate::analysis::{
 use crate::loader::whole_string;
 use crate::output::parts::write_parts;
 use crate::output::push_hex_byte;
+use crate::output::source::{
+    SourceMode, SourceSettings, SourceState, SourceView, before_code, no_source_note,
+};
 use crate::output::tokens::{BOLD, DIM, GREEN, RED, RESET, ShownNames, TokenSink, YELLOW};
 
 const MNEMONIC_COLUMN: u32 = 8;
@@ -50,20 +53,30 @@ pub(super) fn instruction_formatter(syntax: Syntax) -> Box<dyn Formatter> {
 
 pub(super) fn write_text(
     disassembly: &Disassembly<'_>,
-    selection: Selection,
+    (selection, settings): (Selection, &SourceSettings),
     style: TextStyle,
     out: &mut dyn Write,
 ) -> io::Result<()> {
-    write_listing(disassembly, selection, style, out)?;
+    let view = (settings.mode != SourceMode::Off)
+        .then(|| SourceView::new(disassembly.program(), settings))
+        .flatten();
+    if settings.mode != SourceMode::Off {
+        let header = view.as_ref().map_or_else(
+            || no_source_note(disassembly.program()),
+            SourceView::summary,
+        );
+        out.write_all(header.as_bytes())?;
+    }
+    write_listing(disassembly, (selection, view.as_ref()), style, out)?;
     if matches!(selection, Selection::Everything) {
         write_layers(disassembly, style, out)?;
     }
     Ok(())
 }
 
-fn write_listing(
-    disassembly: &Disassembly<'_>,
-    selection: Selection,
+fn write_listing<'d>(
+    disassembly: &Disassembly<'d>,
+    (selection, source): (Selection, Option<&SourceView<'d>>),
     style: TextStyle,
     out: &mut dyn Write,
 ) -> io::Result<()> {
@@ -75,6 +88,7 @@ fn write_listing(
     write_parts(disassembly, selection, out, "\n", &|part, text| {
         let mut formatter = instruction_formatter(style.syntax);
         let mut names = ShownNames::default();
+        let mut state = SourceState::default();
         disassembly.each_line_in(part, selection, &mut |line| {
             if matches!(line.kind, LineKind::Section | LineKind::Function) {
                 text.push('\n');
@@ -87,6 +101,7 @@ fn write_listing(
                 style,
                 digits,
                 text,
+                source: source.map(|view| (view, &mut state)),
             };
             writer.write_line(line, formatter.as_mut());
             text.push('\n');
@@ -109,7 +124,7 @@ fn write_layers(
         out.write_all(header.as_bytes())?;
         match analysed {
             Some(layer_disassembly) => {
-                write_listing(layer_disassembly, Selection::Everything, style, out)
+                write_listing(layer_disassembly, (Selection::Everything, None), style, out)
             }
             None => write_walked(layer, style, out),
         }
@@ -137,6 +152,7 @@ struct LineWriter<'w, 'd> {
     style: TextStyle,
     digits: usize,
     text: &'w mut String,
+    source: Option<(&'w SourceView<'d>, &'w mut SourceState<'d>)>,
 }
 
 impl LineWriter<'_, '_> {
@@ -162,7 +178,34 @@ impl LineWriter<'_, '_> {
         }
     }
 
+    fn source_markers(&mut self, line: &Line<'_>) {
+        let Some((view, state)) = self.source.as_mut() else {
+            return;
+        };
+        if line.kind == LineKind::Function {
+            state.reset();
+            return;
+        }
+        if line.kind != LineKind::Code {
+            return;
+        }
+        let mut indent = String::from("  ");
+        if self.style.addresses {
+            indent.extend(std::iter::repeat_n(' ', self.digits + 2));
+        }
+        if self.style.show_bytes {
+            indent.extend(std::iter::repeat_n(' ', BYTES_COLUMN + 1));
+        }
+        let mut markers = String::new();
+        before_code(view, state, line.address, &indent, &mut markers);
+        for marker in markers.lines() {
+            self.put(marker, DIM);
+            self.text.push('\n');
+        }
+    }
+
     fn write_line(&mut self, line: &Line<'_>, formatter: &mut dyn Formatter) {
+        self.source_markers(line);
         match line.kind {
             LineKind::Section => self.put(&format!("section {}", line.name), DIM),
             LineKind::Function => self.function_header(line),

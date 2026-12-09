@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use crate::analysis::CpuVendor;
 use crate::loader::{Bitness, RawCode};
-use crate::output::{ColorChoice, Columns, Mode, Syntax, View, parse_color};
+use crate::output::{
+    ColorChoice, Columns, Mode, SourceMode, SourceSettings, Syntax, View, parse_color,
+};
 use crate::pattern::{Profile, Snippet, parse_profile, parse_snippet};
 pub(crate) use docs::{Shell, completions, manual};
 
@@ -78,6 +80,17 @@ usage: kestro [options] <file> [function | import | address]
       --start-address <addr>, --stop-address <addr>
                        list only the code from one address up to another
   -j, --section <name> list only one section
+  -S, --source         show the source line of each run of instructions from
+                       the DWARF line table, mark inlined calls and print a
+                       repeated line once; -l, --line-numbers shows only file
+                       and line
+      --prefix <dir>, --prefix-strip <n>
+                       look for source files under another folder: drop the
+                       first n folders of each absolute path, then put dir
+                       in front
+      --debug-file-directory <dir>
+                       also look here for separate debug files by build ID
+                       and debug link (/usr/lib/debug is always searched)
       --amd            decode as an AMD CPU does (default is Intel)
       --no-pager       never page the output
       --color[=WHEN]   colour the listing: always, auto or never (default
@@ -93,8 +106,8 @@ usage: kestro [options] <file> [function | import | address]
 objdump flags -d, -D, -r, -w (also combined, as in -drw), -M intel,
 -M att, --no-show-raw-insn, --no-addresses, --x86-asm-syntax=<intel|att>,
 --disassemble=<symbol> and --disassemble-symbols=<symbol> are accepted.
--C, -S, -l, -z and --insn-width are accepted too and change nothing
-here: names are always demangled and every byte is always shown.
+-C, -z and --insn-width are accepted too and change nothing here:
+names are always demangled and every byte is always shown.
 Short options combine one letter at a time, and -- ends the options.
 
 examples:
@@ -102,11 +115,14 @@ examples:
   kestro app.exe main            one function by name
   kestro libfoo.so 0x4a10        the function containing an address
   kestro app.exe CreateFileW     every instruction that uses an import
+  kestro -S ./app main           main with its source lines from DWARF
   kestro --list app.exe          functions, tab-separated
   kestro --info sample.exe       format, runtime, layout and header anomalies
   kestro -b --raw 32 --base 0x401000 shellcode.bin
   kestro --json app.exe | jq '.lines[] | select(.kind == \"junk\")'
 ";
+
+const DEBUG_DIRECTORY: &str = "/usr/lib/debug";
 
 const NO_VALUE: [&str; 29] = [
     "--check",
@@ -159,6 +175,7 @@ pub(crate) struct Options {
     pub(crate) raw: Option<RawCode>,
     pub(crate) vendor: CpuVendor,
     pub(crate) view: View,
+    pub(crate) debug_directories: Option<Vec<PathBuf>>,
 }
 
 struct Arguments {
@@ -190,6 +207,10 @@ struct Arguments {
     section: Option<String>,
     machine: Option<String>,
     target: Option<String>,
+    source: SourceMode,
+    prefix: Option<String>,
+    prefix_strip: usize,
+    debug_directories: Vec<PathBuf>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -214,8 +235,16 @@ impl Arguments {
             columns: self.columns,
             pager: self.pager,
             color: self.color,
+            source: SourceSettings {
+                mode: self.source,
+                prefix: self.prefix,
+                strip: self.prefix_strip,
+            },
         };
         let base = self.base.unwrap_or(0);
+        let mut directories = self.debug_directories;
+        directories.push(PathBuf::from(DEBUG_DIRECTORY));
+        let debug_directories = (self.source != SourceMode::Off).then_some(directories);
         Options {
             against: self.against,
             corpus: self.corpus,
@@ -233,6 +262,7 @@ impl Arguments {
             raw: self.raw.map(|bitness| RawCode { bitness, base }),
             vendor: self.vendor,
             view,
+            debug_directories,
         }
     }
 }
@@ -253,10 +283,8 @@ pub(crate) enum Invocation {
     Manual,
 }
 
-pub(crate) fn parse_arguments(
-    arguments: impl Iterator<Item = OsString>,
-) -> Result<Invocation, String> {
-    let mut options = Arguments {
+fn blank_arguments() -> Arguments {
+    Arguments {
         file: PathBuf::new(),
         more: Vec::new(),
         hex: None,
@@ -288,7 +316,17 @@ pub(crate) fn parse_arguments(
         section: None,
         machine: None,
         target: None,
-    };
+        source: SourceMode::Off,
+        prefix: None,
+        prefix_strip: 0,
+        debug_directories: Vec::new(),
+    }
+}
+
+pub(crate) fn parse_arguments(
+    arguments: impl Iterator<Item = OsString>,
+) -> Result<Invocation, String> {
+    let mut options = blank_arguments();
     let mut positional = Vec::new();
     let mut arguments = arguments;
 
@@ -587,11 +625,20 @@ fn objdump_flag(
         "--section" => options.section = Some(value()?),
         "--architecture" => options.machine = Some(value()?),
         "--target" => options.target = Some(value()?),
+        "--source" => options.source = SourceMode::Text,
+        "--line-numbers" if options.source == SourceMode::Off => options.source = SourceMode::Lines,
+        "--prefix" => options.prefix = Some(value()?),
+        "--prefix-strip" => {
+            let level = value()?;
+            options.prefix_strip = level
+                .parse()
+                .map_err(|_| format!("--prefix-strip needs a number, not {level}"))?;
+        }
+        "--debug-file-directory" => options.debug_directories.push(PathBuf::from(value()?)),
         "--wide"
         | "--disassemble-all"
         | "--reloc"
         | "--demangle"
-        | "--source"
         | "--line-numbers"
         | "--disassemble-zeroes" => {}
         _ => return Ok(false),
@@ -682,7 +729,9 @@ fn apply_short(
             'h' => _ = options.early.get_or_insert(Invocation::Help),
             'V' => _ = options.early.get_or_insert(Invocation::Version(false)),
             'v' => options.verbosity = options.verbosity.saturating_add(1),
-            'd' | 'D' | 'r' | 'w' | 'C' | 'S' | 'l' | 'z' => {}
+            'S' => options.source = SourceMode::Text,
+            'l' if options.source == SourceMode::Off => options.source = SourceMode::Lines,
+            'd' | 'D' | 'r' | 'w' | 'C' | 'l' | 'z' => {}
             'M' | 'j' | 'm' => {
                 let attached = letters.get(at + 1..).unwrap_or_default();
                 return short_value(options, (letter, attached), rest);

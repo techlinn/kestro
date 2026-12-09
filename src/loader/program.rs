@@ -112,6 +112,8 @@ pub(crate) struct Program {
     pub(crate) offset_table: Option<u64>,
     pub(crate) overview: Option<Overview>,
     pub(crate) source: Option<std::path::PathBuf>,
+    pub(crate) debug: Option<crate::loader::debug::DebugInfo>,
+    pub(crate) debug_notes: Vec<String>,
 }
 
 impl Program {
@@ -136,6 +138,8 @@ impl Program {
             offset_table: None,
             overview: None,
             source: None,
+            debug: None,
+            debug_notes: Vec::new(),
         }
     }
 

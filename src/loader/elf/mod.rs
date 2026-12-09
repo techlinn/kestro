@@ -1,3 +1,4 @@
+mod debug_sections;
 mod dwarf_expression;
 mod dynamic;
 mod eh_frame;
@@ -8,6 +9,7 @@ mod object;
 mod overview;
 mod symbols;
 
+pub(super) use debug_sections::elf_debug;
 pub(super) use headers::is_elf;
 
 use crate::loader::elf::dynamic::{apply_relocations, read_dynamic, read_dynamic_roots};

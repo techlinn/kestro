@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use iced_x86::{FlowControl, Formatter, Instruction, OpKind};
 
 use crate::analysis::{Disassembly, Evidence, Label, Line, LineKind, ReferenceIndex, Selection};
-use crate::loader::{FileFormat, shown_name};
+use crate::loader::{DebugInfo, FileFormat, shown_name};
 use crate::output::parts::write_parts;
 use crate::output::push_hex_byte;
 use crate::output::text::{Syntax, instruction_formatter, note_text};
@@ -13,10 +13,11 @@ use crate::output::tokens::{ShownNames, TokenSink};
 pub(super) fn write_json(
     disassembly: &Disassembly<'_>,
     (file, selection): (&str, Selection),
-    (syntax, lines): (Syntax, bool),
+    (syntax, lines, source): (Syntax, bool, bool),
     out: &mut dyn Write,
 ) -> io::Result<()> {
     let program = disassembly.program();
+    let debug = program.debug.as_ref().filter(|_| source);
     let format = format_name(program.format);
     let entry = program
         .entry
@@ -46,6 +47,7 @@ pub(super) fn write_json(
             disassembly,
             xrefs: &xrefs,
             names: &mut names,
+            debug,
         };
         disassembly.each_line_in(part, selection, &mut |line| {
             text.push_str(before);
@@ -74,6 +76,7 @@ struct LineContext<'c, 'd> {
     disassembly: &'c Disassembly<'d>,
     xrefs: &'c ReferenceIndex<'c>,
     names: &'c mut ShownNames<'d>,
+    debug: Option<&'d DebugInfo>,
 }
 
 fn push_line(
@@ -178,6 +181,11 @@ fn push_code(
     if let Some(string) = &line.string {
         text.push_str(",\"string\":");
         push_string(text, string);
+    }
+    if let Some((file, number)) = context.debug.and_then(|debug| debug.place(line.address)) {
+        text.push_str(",\"source_file\":");
+        push_string(text, file);
+        let _ = write!(text, ",\"source_line\":{number}");
     }
 }
 

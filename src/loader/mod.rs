@@ -1,4 +1,5 @@
 mod coff;
+mod debug;
 mod demangle;
 mod elf;
 mod fields;
@@ -16,8 +17,9 @@ mod strings;
 
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+pub(crate) use debug::{DebugInfo, Inline, Row};
 pub(crate) use demangle::{may_be_mangled, shown_name};
 pub(crate) use image::{Bitness, Image, Region};
 pub(crate) use overview::{LayoutRow, Overview, counted_noun};
@@ -37,11 +39,20 @@ pub(super) struct RawCode {
 const LARGEST_FILE: u64 = 1 << 31;
 
 pub(super) fn load(path: &Path, raw: Option<RawCode>, describe: bool) -> Result<Program, String> {
+    load_with_debug(path, raw, describe, None)
+}
+
+pub(super) fn load_with_debug(
+    path: &Path,
+    raw: Option<RawCode>,
+    describe: bool,
+    directories: Option<&[PathBuf]>,
+) -> Result<Program, String> {
     let file = read_input(path).map_err(|reason| format!("{}: {reason}", path.display()))?;
-    let mut program = load_bytes(file, raw, describe)?;
-    if path != Path::new("-") {
-        program.source = Some(path.to_path_buf());
-    }
+    let source = (path != Path::new("-")).then(|| path.to_path_buf());
+    let debug = directories.map(|directories| (source.as_deref(), directories));
+    let mut program = read_bytes(file, raw, describe, debug)?;
+    program.source = source;
     Ok(program)
 }
 
@@ -49,6 +60,15 @@ pub(super) fn load_bytes(
     file: Vec<u8>,
     raw: Option<RawCode>,
     describe: bool,
+) -> Result<Program, String> {
+    read_bytes(file, raw, describe, None)
+}
+
+fn read_bytes(
+    file: Vec<u8>,
+    raw: Option<RawCode>,
+    describe: bool,
+    debug: Option<(Option<&Path>, &[PathBuf])>,
 ) -> Result<Program, String> {
     let mut program = match raw {
         Some(raw) => raw::read_raw(file, raw.bitness, raw.base, describe)?,
@@ -65,6 +85,11 @@ pub(super) fn load_bytes(
     };
     gopclntab::read(&mut program);
     rtti::read(&mut program);
+    if let Some((path, directories)) = debug {
+        let found = debug::find(program.format, program.image.file(), path, directories);
+        program.debug = found.info;
+        program.debug_notes = found.notes;
+    }
     program.image.drop_unmapped_bytes();
     program.image.index_pages();
     program.finish();

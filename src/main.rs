@@ -200,7 +200,12 @@ fn each_file(mut options: Options, run: fn(&Options) -> Result<bool, String>) ->
 fn load(options: &Options, describe: bool) -> Result<loader::Program, String> {
     match &options.hex {
         Some(bytes) => loader::load_bytes(bytes.clone(), options.raw, describe),
-        None => loader::load(&options.file, options.raw, describe),
+        None => loader::load_with_debug(
+            &options.file,
+            options.raw,
+            describe,
+            options.debug_directories.as_deref(),
+        ),
     }
 }
 

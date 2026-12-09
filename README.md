@@ -75,6 +75,9 @@ Common objdump flags work too, combined ones like `-drw` included. Output is col
 | `--hex <bytes>` | decode these bytes in place of a file, as 64-bit code unless --raw 32 is given, in any form --pattern reads |
 | `--start-address <addr>`, `--stop-address <addr>` | list only the code from one address up to another |
 | `-j`, `--section <name>` | list only one section |
+| `-S`, `--source` | show the source line of each run of instructions from the DWARF line table, mark inlined calls and print a repeated line once; -l, --line-numbers shows only file and line, and with --json each code line gets source_file and source_line |
+| `--prefix <dir>`, `--prefix-strip <n>` | look for source files under another folder: drop the first n folders of each absolute path, then put dir in front |
+| `--debug-file-directory <dir>` | also look here for separate debug files by build ID and debug link (/usr/lib/debug is always searched) |
 | `--amd` | decode as an AMD CPU does (default is Intel) |
 | `--no-pager` | never page the output |
 | `--color[=WHEN]` | colour the listing: always, auto or never (default auto, which honours NO_COLOR, CLICOLOR_FORCE and CLICOLOR=0); --color alone means always |

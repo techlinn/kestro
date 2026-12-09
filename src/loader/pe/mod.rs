@@ -1,6 +1,7 @@
 mod authenticode;
 mod clr;
 mod coff_symbols;
+mod debug_sections;
 mod exports;
 mod headers;
 mod imports;
@@ -14,6 +15,7 @@ mod tls;
 mod unwind;
 mod version;
 
+pub(super) use debug_sections::pe_debug;
 pub(super) use headers::is_pe;
 
 use crate::loader::image::Bitness;

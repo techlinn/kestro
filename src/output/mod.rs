@@ -5,6 +5,7 @@ mod json;
 mod overview;
 mod pager;
 mod parts;
+mod source;
 mod strings;
 mod terminal;
 mod text;
@@ -15,6 +16,7 @@ use std::io::{self, Write};
 use crate::analysis::{Disassembly, Selection};
 
 pub(crate) use json::SCHEMA;
+pub(crate) use source::{SourceMode, SourceSettings};
 pub(crate) use terminal::{ColorChoice, parse_color};
 pub(crate) use text::Syntax;
 
@@ -48,6 +50,7 @@ pub(super) struct View {
     pub(super) columns: Columns,
     pub(super) pager: bool,
     pub(super) color: ColorChoice,
+    pub(super) source: SourceSettings,
 }
 
 pub(super) fn show(
@@ -70,10 +73,12 @@ pub(super) fn show(
         (Mode::Listing, true) => json::write_json(
             disassembly,
             (file, selection),
-            (view.syntax, view.jsonl),
+            (view.syntax, view.jsonl, view.source.mode != SourceMode::Off),
             out,
         ),
-        (Mode::Listing, false) => text::write_text(disassembly, selection, style, out),
+        (Mode::Listing, false) => {
+            text::write_text(disassembly, (selection, &view.source), style, out)
+        }
         (Mode::Functions, true) => {
             function_list::write_function_list_json(disassembly, file, view.jsonl, out)
         }
