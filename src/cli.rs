@@ -29,6 +29,13 @@ usage: kestro [options] <file> [function | import | address]
                        functions that use it
       --graph          print a function's blocks and edges as Graphviz
                        DOT, or as JSON with --json
+      --xrefs          list every call, jump, branch, read and pointer that
+                       reaches a function, import, label or address, with
+                       the function it sits in and its instruction
+      --xrefs-from     list what a function calls, reads and points at,
+                       and the jumps that leave it
+      --depth <n>      with --xrefs, also list the callers of each caller,
+                       n levels deep, indented
       --check          print the anomalies and the anti-disassembly
                        findings --info lists, and exit 2 when there are
                        any, 0 when there are none
@@ -116,6 +123,7 @@ examples:
   kestro libfoo.so 0x4a10        the function containing an address
   kestro app.exe CreateFileW     every instruction that uses an import
   kestro -S ./app main           main with its source lines from DWARF
+  kestro --xrefs app.exe Sleep   every call, jump and read that reaches Sleep
   kestro --list app.exe          functions, tab-separated
   kestro --info sample.exe       format, runtime, layout and header anomalies
   kestro -b --raw 32 --base 0x401000 shellcode.bin
@@ -124,9 +132,11 @@ examples:
 
 const DEBUG_DIRECTORY: &str = "/usr/lib/debug";
 
-const NO_VALUE: [&str; 29] = [
+const NO_VALUE: [&str; 31] = [
     "--check",
     "--graph",
+    "--xrefs",
+    "--xrefs-from",
     "--strings",
     "--jsonl",
     "--no-addresses",
@@ -211,6 +221,7 @@ struct Arguments {
     prefix: Option<String>,
     prefix_strip: usize,
     debug_directories: Vec<PathBuf>,
+    depth: usize,
 }
 
 #[derive(PartialEq, Eq)]
@@ -240,6 +251,7 @@ impl Arguments {
                 prefix: self.prefix,
                 strip: self.prefix_strip,
             },
+            depth: self.depth,
         };
         let base = self.base.unwrap_or(0);
         let mut directories = self.debug_directories;
@@ -320,6 +332,7 @@ fn blank_arguments() -> Arguments {
         prefix: None,
         prefix_strip: 0,
         debug_directories: Vec::new(),
+        depth: 1,
     }
 }
 
@@ -385,7 +398,10 @@ fn finish(mut options: Arguments, positional: Vec<OsString>) -> Result<Invocatio
     } else {
         return Err("no input file (try --help)".to_string());
     };
-    let whole = !matches!(options.mode, Mode::Listing | Mode::Graph);
+    let whole = !matches!(
+        options.mode,
+        Mode::Listing | Mode::Graph | Mode::ReferencesTo | Mode::ReferencesFrom
+    );
     if whole && !hex {
         options.more = positional.by_ref().map(PathBuf::from).collect();
     }
@@ -404,9 +420,7 @@ fn finish(mut options: Arguments, positional: Vec<OsString>) -> Result<Invocatio
     if ranged && (options.function.is_some() || options.command != Command::Disassemble) {
         return Err("--start-address, --stop-address and -j select part of the listing and take no function".to_string());
     }
-    if options.mode == Mode::Graph && options.function.is_none() {
-        return Err("--graph needs a function name or address".to_string());
-    }
+    needs_target(&options)?;
     if whole && (options.function.is_some() || ranged) {
         return Err(
             "--list, --info, --strings and --check show the whole file and take no function"
@@ -635,6 +649,14 @@ fn objdump_flag(
                 .map_err(|_| format!("--prefix-strip needs a number, not {level}"))?;
         }
         "--debug-file-directory" => options.debug_directories.push(PathBuf::from(value()?)),
+        "--depth" => {
+            let depth = value()?;
+            options.depth = depth
+                .parse()
+                .ok()
+                .filter(|&depth| depth > 0)
+                .ok_or(format!("--depth needs a number above 0, not {depth}"))?;
+        }
         "--wide"
         | "--disassemble-all"
         | "--reloc"
@@ -683,6 +705,21 @@ fn one_symbol(list: &str) -> Result<String, String> {
     }
 }
 
+fn needs_target(options: &Arguments) -> Result<(), String> {
+    if options.depth != 1 && options.mode != Mode::ReferencesTo {
+        return Err("--depth goes with --xrefs".to_string());
+    }
+    if options.function.is_some() {
+        return Ok(());
+    }
+    match options.mode {
+        Mode::Graph => Err("--graph needs a function name or address".to_string()),
+        Mode::ReferencesTo => Err("--xrefs needs a function, import, label or address".to_string()),
+        Mode::ReferencesFrom => Err("--xrefs-from needs a function name or address".to_string()),
+        _ => Ok(()),
+    }
+}
+
 fn mode_flag(options: &mut Arguments, name: &str) -> Result<bool, String> {
     let mode = match name {
         "--list" => Mode::Functions,
@@ -690,6 +727,8 @@ fn mode_flag(options: &mut Arguments, name: &str) -> Result<bool, String> {
         "--strings" => Mode::Strings,
         "--graph" => Mode::Graph,
         "--check" => Mode::Check,
+        "--xrefs" => Mode::ReferencesTo,
+        "--xrefs-from" => Mode::ReferencesFrom,
         _ => return Ok(false),
     };
     set_mode(options, mode)?;

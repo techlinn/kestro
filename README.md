@@ -35,6 +35,7 @@ kestro app.exe                  whole listing, Intel syntax
 kestro app.exe main             one function by name
 kestro libfoo.so 0x4a10         the function containing an address
 kestro app.exe CreateFileW      every instruction that uses an import
+kestro --xrefs app.exe Sleep    every reference to Sleep, with the function it sits in
 kestro --list app.exe           one line per function
 kestro --info sample.exe        what the file is and what the loader maps
 kestro -b --raw 32 --base 0x401000 shellcode.bin
@@ -56,6 +57,9 @@ When a call goes to one of about 9,500 Windows API or C library functions, the i
 | `--info` | summarise the file, what the loader really maps and where the headers and the loader disagree |
 | `--strings` | list the strings the code uses, each with the functions that use it |
 | `--graph` | print a function's blocks and edges as Graphviz DOT, or as JSON with --json |
+| `--xrefs` | list every call, jump, branch, read and pointer that reaches a function, import, label or address, with the function it sits in and its instruction |
+| `--xrefs-from` | list what a function calls, reads and points at, and the jumps that leave it |
+| `--depth <n>` | with --xrefs, also list the callers of each caller, n levels deep, indented |
 | `--check` | print the anomalies and the anti-disassembly findings --info lists, and exit 2 when there are any, 0 when there are none |
 | `--json` | write JSON |
 | `--jsonl` | write JSON Lines: a header object, then one object per listing line or function, streamed |

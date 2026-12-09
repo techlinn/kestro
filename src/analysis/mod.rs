@@ -33,7 +33,7 @@ pub(crate) use hashing::FastMap;
 pub(crate) use listing::{Line, LineKind, Part, Selection};
 pub(crate) use names::{Label, NameSource};
 pub(crate) use summary::CodeSummary;
-pub(crate) use xrefs::{ReferenceIndex, StringUse};
+pub(crate) use xrefs::{Reach, ReferenceIndex, StringUse};
 
 pub(super) struct Disassembly<'p> {
     program: &'p Program,

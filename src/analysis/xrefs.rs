@@ -253,6 +253,114 @@ impl crate::analysis::Disassembly<'_> {
     }
 }
 
+pub(crate) struct Reach {
+    pub(crate) from: u64,
+    pub(crate) to: u64,
+    pub(crate) kind: &'static str,
+}
+
+fn kind_name(kind: Reference) -> &'static str {
+    match kind {
+        Reference::Call => "call",
+        Reference::Jump => "jump",
+        Reference::Branch => "branch",
+        Reference::Read => "read",
+        Reference::Pointer => "pointer",
+    }
+}
+
+impl crate::analysis::Disassembly<'_> {
+    pub(crate) fn references_to(&self, targets: &[u64]) -> Vec<Reach> {
+        let table = self.flow.references();
+        let mut found: Vec<Reach> = targets
+            .iter()
+            .flat_map(|&to| {
+                ALL_KINDS.iter().flat_map(move |&kind| {
+                    table.sources(kind, to).map(move |from| Reach {
+                        from,
+                        to,
+                        kind: kind_name(kind),
+                    })
+                })
+            })
+            .collect();
+        found.sort_unstable_by_key(|reach| (reach.from, reach.to));
+        found
+    }
+
+    pub(crate) fn references_from(&self, entry: u64) -> Vec<Reach> {
+        let inside = |address: u64| self.owner_entry(address) == Some(entry);
+        let mut found: Vec<Reach> = self
+            .flow
+            .references()
+            .merged(&ALL_KINDS)
+            .into_iter()
+            .filter(|reference| inside(reference.from))
+            .filter(|reference| match reference.kind {
+                Reference::Jump | Reference::Branch => !inside(reference.to),
+                Reference::Pointer => self.meaningful(reference.to),
+                Reference::Call | Reference::Read => true,
+            })
+            .map(|reference| Reach {
+                from: reference.from,
+                to: reference.to,
+                kind: kind_name(reference.kind),
+            })
+            .collect();
+        found.sort_unstable_by_key(|reach| (reach.from, reach.to));
+        found
+    }
+
+    fn meaningful(&self, address: u64) -> bool {
+        self.import(address).is_some()
+            || self.label(address).is_some()
+            || self.owner_entry(address).is_some()
+            || string_at(&self.program.image, address).is_some()
+    }
+
+    pub(crate) fn reference_targets(
+        &self,
+        query: &str,
+        as_address: Option<u64>,
+    ) -> Result<(String, Vec<u64>), String> {
+        match self.select(query, as_address) {
+            Ok(crate::analysis::Selection::ImportUses(slot, thunk)) => Ok((
+                query.to_string(),
+                std::iter::once(slot).chain(thunk).collect(),
+            )),
+            Ok(selection) => {
+                let entry = self.selection_entry(selection).ok_or("no target")?;
+                Ok((self.place_name(entry), vec![entry]))
+            }
+            Err(error) => {
+                let address = self.names.address_of(query).or(as_address).ok_or(error)?;
+                Ok((self.target_name(address), vec![address]))
+            }
+        }
+    }
+
+    pub(crate) fn place_name(&self, address: u64) -> String {
+        match self.owner_entry(address) {
+            Some(entry) if entry == address => self.names.function(entry).to_string(),
+            Some(entry) => format!("{}+{:#x}", self.names.function(entry), address - entry),
+            None => format!("{address:#x}"),
+        }
+    }
+
+    pub(crate) fn target_name(&self, address: u64) -> String {
+        if let Some(import) = self.import(address) {
+            return crate::loader::shown_name(import).into_owned();
+        }
+        if let Some(label) = self.label(address) {
+            return label.to_string();
+        }
+        if let Some(text) = string_at(&self.program.image, address) {
+            return text;
+        }
+        self.place_name(address)
+    }
+}
+
 pub(crate) struct ReferenceIndex<'t> {
     table: &'t ReferenceTable,
 }

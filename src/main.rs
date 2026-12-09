@@ -243,6 +243,16 @@ fn disassemble(options: &Options) -> Result<(), String> {
     let program = load(options, describe)?;
     let disassembly = analysis::analyze(&program, options.vendor);
 
+    if matches!(options.view.mode, Mode::ReferencesTo | Mode::ReferencesFrom) {
+        let query = options.function.as_deref().unwrap_or_default();
+        let name = options.file.to_string_lossy();
+        return output::show_references(
+            &disassembly,
+            (query, parse_address(query)),
+            &options.view,
+            &name,
+        );
+    }
     let range = &options.range;
     let ranged = range.start.is_some() || range.stop.is_some() || range.section.is_some();
     let selection = match &options.function {

@@ -6,6 +6,7 @@ mod json;
 mod overview;
 mod pager;
 mod parts;
+mod references;
 mod source;
 mod strings;
 mod terminal;
@@ -35,6 +36,8 @@ pub(crate) enum Mode {
     Strings,
     Graph,
     Check,
+    ReferencesTo,
+    ReferencesFrom,
 }
 
 #[derive(Clone, Copy)]
@@ -52,6 +55,7 @@ pub(super) struct View {
     pub(super) pager: bool,
     pub(super) color: ColorChoice,
     pub(super) source: SourceSettings,
+    pub(super) depth: usize,
 }
 
 pub(super) fn show(
@@ -92,7 +96,31 @@ pub(super) fn show(
         (Mode::Graph, json) => {
             graph::write_graph(disassembly, (selection, file), (view.syntax, json), out)
         }
+        (Mode::ReferencesTo | Mode::ReferencesFrom, _) => Ok(()),
     };
+    quiet_when_reader_left(written.and(output.finish()))
+}
+
+pub(super) fn show_references(
+    disassembly: &Disassembly<'_>,
+    (text, address): (&str, Option<u64>),
+    view: &View,
+    file: &str,
+) -> Result<(), String> {
+    let query = references::Query {
+        text,
+        address,
+        outgoing: view.mode == Mode::ReferencesFrom,
+        depth: view.depth,
+    };
+    let paged = view.pager && !view.json && terminal::stdout_is_terminal();
+    let mut output = pager::Output::open(paged);
+    let written = references::write_references(
+        disassembly,
+        (&query, file),
+        (view.syntax, view.json),
+        output.writer(),
+    )?;
     quiet_when_reader_left(written.and(output.finish()))
 }
 
