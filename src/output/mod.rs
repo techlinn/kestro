@@ -41,7 +41,7 @@ pub(crate) enum Mode {
     Check,
     ReferencesTo,
     ReferencesFrom,
-    Objdump,
+    Gnu,
 }
 
 #[derive(Clone, Copy)]
@@ -103,7 +103,7 @@ pub(super) fn show(
             graph::write_graph(disassembly, (selection, file), (view.syntax, json), out)
         }
         (Mode::ReferencesTo | Mode::ReferencesFrom, _) => Ok(()),
-        (Mode::Objdump, _) => {
+        (Mode::Gnu, _) => {
             let gnu = gnu::GnuView {
                 syntax: view.syntax,
                 bytes: view.columns.bytes,

@@ -42,9 +42,9 @@ kestro -b --raw 32 --base 0x401000 shellcode.bin
 kestro --json app.exe | jq '.lines[] | select(.kind == "junk")'
 ```
 
-Common objdump flags work too, combined ones like `-drw` included. Output is colored and paged on a terminal, and plain text when piped or with `NO_COLOR` set.
+Common disassembler flags work too, combined ones like `-drw` included. Output is colored and paged on a terminal, and plain text when piped or with `NO_COLOR` set.
 
-To use kestro where a tool runs `objdump`, link it under that name (`ln -s $(command -v kestro) ~/bin/objdump`) or pass `--objdump-format`. The output follows GNU objdump's layout, symbols and spelling; on a normal build it matches byte for byte, and where the code hides instructions it shows the instructions kestro found, with junk as `.byte`. `perf annotate --objdump=PATH` takes the link directly.
+For tools that read the GNU binutils layout, such as perf annotate and Compiler Explorer, pass `--gnu-format`. To drop kestro in where a tool calls a disassembler by name, put a two-line script under that name early in your `PATH`, `#!/bin/sh` followed by `exec kestro --gnu-format "$@"`. On a normal build the output matches the GNU layout byte for byte; where the code hides instructions it shows the instructions kestro found, with junk as `.byte`.
 
 When a call goes to one of about 9,500 Windows API or C library functions, the instructions that set its arguments in the same block get the parameter name as a comment, such as `push 3  ; dwCreationDisposition` or `lea rdi, [0x2017]  ; s "usage"`. The names come from the MinGW-w64 and glibc headers. The scan stops at the start of the block and at an earlier call, so an argument set on another path stays unnamed. In JSON the same name is the `argument` field of the code line.
 
@@ -65,7 +65,7 @@ When a call goes to one of about 9,500 Windows API or C library functions, the i
 | `--check` | print the anomalies and the anti-disassembly findings --info lists, and exit 2 when there are any, 0 when there are none |
 | `--json` | write JSON |
 | `--jsonl` | write JSON Lines: a header object, then one object per listing line or function, streamed |
-| `--raw <32\|64>` | treat the file as raw code of that bitness (objdump's --target=binary with -m i386 or -m i386:x86-64 also works; -b stays the short form of --bytes) |
+| `--raw <32\|64>` | treat the file as raw code of that bitness (--target=binary with -m i386 or -m i386:x86-64 also works; -b stays the short form of --bytes) |
 | `--scan <pattern>` | find a pattern in the code sections of the file and print address, RVA and file offset of each hit |
 | `--mask <mask>` | the x and ? mask of a C string or byte array pattern |
 | `--classes` | print each byte of a function's instructions with its class: opcode, register field, branch, address, and the masked bytes a pattern would use |
@@ -88,8 +88,8 @@ When a call goes to one of about 9,500 Windows API or C library functions, the i
 | `--debug-file-directory <dir>` | also look here for separate debug files by build ID and debug link (/usr/lib/debug is always searched) |
 | `--amd` | decode as an AMD CPU does (default is Intel) |
 | `--no-pager` | never page the output |
-| `--visualize-jumps[=STYLE]` | draw the jumps inside each function as arrows in a fixed gutter before the instruction, loops in their own line style; STYLE is color, unicode or off (GNU objdump's spelling, extended-color works too) |
-| `--objdump-format` | write the listing the way GNU objdump -d does, byte for byte where it can, for perf annotate, Compiler Explorer and scripts; AT&T syntax and raw bytes by default, and on when kestro runs as objdump |
+| `--visualize-jumps[=STYLE]` | draw the jumps inside each function as arrows in a fixed gutter before the instruction, loops in their own line style; STYLE is color, unicode or off (extended-color works too) |
+| `--gnu-format` | write the listing in the GNU binutils layout, byte for byte where it can, for perf annotate, Compiler Explorer and scripts; AT&T syntax and raw bytes by default, and -v prints the version |
 | `--color[=WHEN]` | colour the listing: always, auto or never (default auto, which honours NO_COLOR, CLICOLOR_FORCE and CLICOLOR=0); --color alone means always |
 | `-h`, `--help` | show this help |
 | `-V`, `--version` | show the version |

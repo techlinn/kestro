@@ -12,11 +12,6 @@ use crate::cli::{HELP, Invocation, Options, parse_address, parse_arguments};
 use crate::output::Mode;
 
 const VERSION: &str = concat!("kestro ", env!("CARGO_PKG_VERSION"), "\n");
-const OBJDUMP_VERSION: &str = concat!(
-    "kestro ",
-    env!("CARGO_PKG_VERSION"),
-    " (GNU objdump compatible output)\n"
-);
 const BUILD: &str = concat!(
     "kestro ",
     env!("CARGO_PKG_VERSION"),
@@ -27,17 +22,8 @@ const BUILD: &str = concat!(
     "\n"
 );
 
-fn invoked_as_objdump() -> bool {
-    let program = std::env::args_os().next().unwrap_or_default();
-    let name = std::path::Path::new(&program)
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    name == "objdump" || name.ends_with("-objdump")
-}
-
 fn main() -> ExitCode {
-    let invocation = match parse_arguments(std::env::args_os().skip(1), invoked_as_objdump()) {
+    let invocation = match parse_arguments(std::env::args_os().skip(1)) {
         Ok(invocation) => invocation,
         Err(message) => return fail(&message),
     };
@@ -45,7 +31,6 @@ fn main() -> ExitCode {
         Invocation::Help => output::print_plain(HELP),
         Invocation::Version(false) => output::print_plain(VERSION),
         Invocation::Version(true) => output::print_plain(BUILD),
-        Invocation::ObjdumpVersion => output::print_plain(OBJDUMP_VERSION),
         Invocation::Completions(shell) => output::print_plain(&cli::completions(shell)),
         Invocation::Manual => output::print_plain(&cli::manual()),
         Invocation::Disassemble(options) => {

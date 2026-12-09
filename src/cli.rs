@@ -42,8 +42,8 @@ usage: kestro [options] <file> [function | import | address]
       --json           write JSON
       --jsonl          write JSON Lines: a header object, then one object
                        per listing line or function, streamed
-      --raw <32|64>    treat the file as raw code of that bitness (objdump's
-                       --target=binary with -m i386 or -m i386:x86-64 also
+      --raw <32|64>    treat the file as raw code of that bitness
+                       (--target=binary with -m i386 or -m i386:x86-64 also
                        works; -b stays the short form of --bytes)
       --scan <pattern> find a pattern in the code sections of the file and
                        print address, RVA and file offset of each hit
@@ -104,11 +104,10 @@ usage: kestro [options] <file> [function | import | address]
                        draw the jumps inside each function as arrows in a
                        fixed gutter before the instruction, loops in their
                        own line style; STYLE is color, unicode or off
-      --objdump-format
-                       write the listing the way GNU objdump -d does, byte
+      --gnu-format     write the listing in the GNU binutils layout, byte
                        for byte where it can, for perf annotate, Compiler
                        Explorer and scripts; AT&T syntax and raw bytes by
-                       default, and on when kestro runs as objdump
+                       default, and -v prints the version
       --color[=WHEN]   colour the listing: always, auto or never (default
                        auto, which honours NO_COLOR, CLICOLOR_FORCE and
                        CLICOLOR=0); --color alone means always
@@ -119,9 +118,10 @@ usage: kestro [options] <file> [function | import | address]
                        print a completion script for the shell
       --man            print this help as a manual page
 
-objdump flags -d, -D, -r, -w (also combined, as in -drw), -M intel,
--M att, --no-show-raw-insn, --no-addresses, --x86-asm-syntax=<intel|att>,
---disassemble=<symbol> and --disassemble-symbols=<symbol> are accepted.
+The common disassembler flags -d, -D, -r, -w (also combined, as in
+-drw), -M intel, -M att, --no-show-raw-insn, --no-addresses,
+--x86-asm-syntax=<intel|att>, --disassemble=<symbol> and
+--disassemble-symbols=<symbol> are accepted.
 -C, -z and --insn-width are accepted too and change nothing here:
 names are always demangled and every byte is always shown.
 Short options combine one letter at a time, and -- ends the options.
@@ -143,7 +143,7 @@ const DEBUG_DIRECTORY: &str = "/usr/lib/debug";
 
 const NO_VALUE: [&str; 32] = [
     "--check",
-    "--objdump-format",
+    "--gnu-format",
     "--graph",
     "--xrefs",
     "--xrefs-from",
@@ -248,7 +248,7 @@ enum Command {
 
 impl Arguments {
     fn into_options(self) -> Options {
-        let gnu = self.mode == Mode::Objdump;
+        let gnu = self.mode == Mode::Gnu;
         let default_syntax = if gnu { Syntax::Att } else { Syntax::Intel };
         let columns = Columns {
             bytes: self.instruction_bytes.unwrap_or(gnu),
@@ -308,7 +308,6 @@ pub(crate) enum Invocation {
     Diff(Options, PathBuf),
     Help,
     Version(bool),
-    ObjdumpVersion,
     Completions(Shell),
     Manual,
 }
@@ -361,12 +360,8 @@ fn blank_arguments() -> Arguments {
 
 pub(crate) fn parse_arguments(
     arguments: impl Iterator<Item = OsString>,
-    objdump: bool,
 ) -> Result<Invocation, String> {
     let mut options = blank_arguments();
-    if objdump {
-        options.mode = Mode::Objdump;
-    }
     let mut positional = Vec::new();
     let mut arguments = arguments;
 
@@ -387,14 +382,13 @@ pub(crate) fn parse_arguments(
         }
     }
     if let Some(early) = options.early {
-        return Ok(early_invocation(early, (options.verbosity, options.mode)));
+        return Ok(early_invocation(early, options.verbosity));
     }
     finish(options, positional)
 }
 
-fn early_invocation(early: Invocation, (verbosity, mode): (u8, Mode)) -> Invocation {
+fn early_invocation(early: Invocation, verbosity: u8) -> Invocation {
     match early {
-        Invocation::Version(_) if mode == Mode::Objdump => Invocation::ObjdumpVersion,
         Invocation::Version(_) => Invocation::Version(verbosity > 0),
         other => other,
     }
@@ -428,7 +422,7 @@ fn finish(mut options: Arguments, positional: Vec<OsString>) -> Result<Invocatio
     };
     let whole = !matches!(
         options.mode,
-        Mode::Listing | Mode::Graph | Mode::ReferencesTo | Mode::ReferencesFrom | Mode::Objdump
+        Mode::Listing | Mode::Graph | Mode::ReferencesTo | Mode::ReferencesFrom | Mode::Gnu
     );
     if whole && !hex {
         options.more = positional.by_ref().map(PathBuf::from).collect();
@@ -586,7 +580,7 @@ fn apply_flag(
         ),
     };
 
-    if objdump_flag(options, (name, inline.as_deref()), &mut value)?
+    if common_flag(options, (name, inline.as_deref()), &mut value)?
         || mode_flag(options, name)?
         || early_flag(options, name, &mut value)?
     {
@@ -647,7 +641,7 @@ fn early_flag(
     Ok(true)
 }
 
-fn objdump_flag(
+fn common_flag(
     options: &mut Arguments,
     (name, inline): (&str, Option<&str>),
     value: &mut dyn FnMut() -> Result<String, String>,
@@ -765,7 +759,7 @@ fn mode_flag(options: &mut Arguments, name: &str) -> Result<bool, String> {
         "--check" => Mode::Check,
         "--xrefs" => Mode::ReferencesTo,
         "--xrefs-from" => Mode::ReferencesFrom,
-        "--objdump-format" => Mode::Objdump,
+        "--gnu-format" => Mode::Gnu,
         _ => return Ok(false),
     };
     set_mode(options, mode)?;
@@ -804,7 +798,7 @@ fn apply_short(
             'b' => options.instruction_bytes = Some(true),
             'h' => _ = options.early.get_or_insert(Invocation::Help),
             'V' => _ = options.early.get_or_insert(Invocation::Version(false)),
-            'v' if options.mode == Mode::Objdump => {
+            'v' if options.mode == Mode::Gnu => {
                 _ = options.early.get_or_insert(Invocation::Version(false));
             }
             'v' => options.verbosity = options.verbosity.saturating_add(1),
