@@ -86,6 +86,7 @@ When a call goes to one of about 9,500 Windows API or C library functions, the i
 | `--debug-file-directory <dir>` | also look here for separate debug files by build ID and debug link (/usr/lib/debug is always searched) |
 | `--amd` | decode as an AMD CPU does (default is Intel) |
 | `--no-pager` | never page the output |
+| `--visualize-jumps[=STYLE]` | draw the jumps inside each function as arrows in a fixed gutter before the instruction, loops in their own line style; STYLE is color, unicode or off (GNU objdump's spelling, extended-color works too) |
 | `--color[=WHEN]` | colour the listing: always, auto or never (default auto, which honours NO_COLOR, CLICOLOR_FORCE and CLICOLOR=0); --color alone means always |
 | `-h`, `--help` | show this help |
 | `-V`, `--version` | show the version |

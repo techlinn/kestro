@@ -339,6 +339,19 @@ impl crate::analysis::Disassembly<'_> {
         }
     }
 
+    pub(crate) fn inner_jumps(&self) -> Vec<(u64, u64)> {
+        let table = self.flow.references();
+        table
+            .of(Reference::Jump)
+            .chain(table.of(Reference::Branch))
+            .filter(|&(to, from)| {
+                let owner = self.owner_entry(from);
+                owner.is_some() && owner == self.owner_entry(to)
+            })
+            .map(|(to, from)| (from, to))
+            .collect()
+    }
+
     pub(crate) fn place_name(&self, address: u64) -> String {
         match self.owner_entry(address) {
             Some(entry) if entry == address => self.names.function(entry).to_string(),

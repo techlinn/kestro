@@ -9,6 +9,7 @@ use crate::analysis::{
 };
 use crate::loader::whole_string;
 use crate::output::arguments::{ArgumentWindow, Held};
+use crate::output::arrows::{ArrowStyle, Arrows};
 use crate::output::parts::write_parts;
 use crate::output::push_hex_byte;
 use crate::output::source::{
@@ -32,6 +33,7 @@ pub(super) struct TextStyle {
     pub(super) show_bytes: bool,
     pub(super) addresses: bool,
     pub(super) syntax: Syntax,
+    pub(super) arrows: ArrowStyle,
 }
 
 pub(super) fn instruction_formatter(syntax: Syntax) -> Box<dyn Formatter> {
@@ -86,6 +88,8 @@ fn write_listing<'s, 'd>(
         .max(8);
 
     let xrefs = disassembly.reference_index();
+    let arrows = (style.arrows != ArrowStyle::Off)
+        .then(|| Arrows::new(disassembly, style.arrows, style.colored));
     write_parts(disassembly, selection, out, "\n", &|part, text| {
         let mut formatter = instruction_formatter(style.syntax);
         let mut names = ShownNames::default();
@@ -104,6 +108,7 @@ fn write_listing<'s, 'd>(
                 text,
                 source: source.map(|view| (view, &mut state)),
                 argument: held.argument,
+                arrows: arrows.as_ref(),
             };
             writer.write_line(&held.line, formatter.as_mut());
             text.push('\n');
@@ -165,6 +170,7 @@ struct LineWriter<'w, 'd> {
     text: &'w mut String,
     source: Option<(&'w SourceView<'d>, &'w mut SourceState<'d>)>,
     argument: Option<&'static str>,
+    arrows: Option<&'w Arrows>,
 }
 
 impl LineWriter<'_, '_> {
@@ -207,6 +213,9 @@ impl LineWriter<'_, '_> {
         }
         if self.style.show_bytes {
             indent.extend(std::iter::repeat_n(' ', BYTES_COLUMN + 1));
+        }
+        if let Some(arrows) = self.arrows {
+            indent.push_str(&arrows.through(line.address));
         }
         let mut markers = String::new();
         before_code(view, state, line.address, &indent, &mut markers);
@@ -260,6 +269,7 @@ impl LineWriter<'_, '_> {
         self.open(DIM);
         self.push_address(line.address);
         self.close(DIM);
+        self.gutter(line.address);
         self.open(BOLD);
         let _ = write!(self.text, "{}:", line.name);
         self.close(BOLD);
@@ -290,6 +300,13 @@ impl LineWriter<'_, '_> {
             self.text.extend(std::iter::repeat_n(' ', padding));
         }
         self.text.push_str(if colored { RESET } else { "" });
+        self.gutter(line.address);
+    }
+
+    fn gutter(&mut self, address: u64) {
+        if let Some(arrows) = self.arrows {
+            arrows.gutter(address, self.text);
+        }
     }
 
     fn code(&mut self, line: &Line<'_>, formatter: &mut dyn Formatter) {

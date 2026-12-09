@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use crate::analysis::CpuVendor;
 use crate::loader::{Bitness, RawCode};
 use crate::output::{
-    ColorChoice, Columns, Mode, SourceMode, SourceSettings, Syntax, View, parse_color,
+    ArrowStyle, ColorChoice, Columns, Mode, SourceMode, SourceSettings, Syntax, View, parse_color,
 };
 use crate::pattern::{Profile, Snippet, parse_profile, parse_snippet};
 pub(crate) use docs::{Shell, completions, manual};
@@ -100,6 +100,10 @@ usage: kestro [options] <file> [function | import | address]
                        and debug link (/usr/lib/debug is always searched)
       --amd            decode as an AMD CPU does (default is Intel)
       --no-pager       never page the output
+      --visualize-jumps[=STYLE]
+                       draw the jumps inside each function as arrows in a
+                       fixed gutter before the instruction, loops in their
+                       own line style; STYLE is color, unicode or off
       --color[=WHEN]   colour the listing: always, auto or never (default
                        auto, which honours NO_COLOR, CLICOLOR_FORCE and
                        CLICOLOR=0); --color alone means always
@@ -222,6 +226,7 @@ struct Arguments {
     prefix_strip: usize,
     debug_directories: Vec<PathBuf>,
     depth: usize,
+    arrows: ArrowStyle,
 }
 
 #[derive(PartialEq, Eq)]
@@ -252,6 +257,7 @@ impl Arguments {
                 strip: self.prefix_strip,
             },
             depth: self.depth,
+            arrows: self.arrows,
         };
         let base = self.base.unwrap_or(0);
         let mut directories = self.debug_directories;
@@ -333,6 +339,7 @@ fn blank_arguments() -> Arguments {
         prefix_strip: 0,
         debug_directories: Vec::new(),
         depth: 1,
+        arrows: ArrowStyle::Off,
     }
 }
 
@@ -575,6 +582,7 @@ fn apply_flag(
         "--amd" => options.vendor = CpuVendor::Amd,
         "--no-pager" => options.pager = false,
         "--color" | "--colour" => options.color = parse_color(inline.as_deref())?,
+        "--visualize-jumps" => options.arrows = arrow_style(inline.as_deref())?,
         "--pattern" => set_command(options, Command::Pattern)?,
         "--scan" => set_command(options, Command::Scan(value()?))?,
         "--classes" => set_command(options, Command::Classes)?,
@@ -702,6 +710,18 @@ fn one_symbol(list: &str) -> Result<String, String> {
     match list.split_once(',') {
         None if !list.is_empty() => Ok(list.to_string()),
         _ => Err("--disassemble-symbols takes one symbol here".to_string()),
+    }
+}
+
+fn arrow_style(value: Option<&str>) -> Result<ArrowStyle, String> {
+    match value {
+        None => Ok(ArrowStyle::Ascii),
+        Some("off") => Ok(ArrowStyle::Off),
+        Some("color" | "extended-color") => Ok(ArrowStyle::Color),
+        Some("unicode") => Ok(ArrowStyle::Unicode),
+        Some(other) => Err(format!(
+            "--visualize-jumps takes off, color, extended-color or unicode, not {other}"
+        )),
     }
 }
 

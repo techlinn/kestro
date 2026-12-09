@@ -1,4 +1,5 @@
 mod arguments;
+mod arrows;
 mod findings;
 mod function_list;
 mod graph;
@@ -17,6 +18,7 @@ use std::io::{self, Write};
 
 use crate::analysis::{Disassembly, Selection};
 
+pub(crate) use arrows::ArrowStyle;
 pub(crate) use json::SCHEMA;
 pub(crate) use source::{SourceMode, SourceSettings};
 pub(crate) use terminal::{ColorChoice, parse_color};
@@ -56,6 +58,7 @@ pub(super) struct View {
     pub(super) color: ColorChoice,
     pub(super) source: SourceSettings,
     pub(super) depth: usize,
+    pub(super) arrows: ArrowStyle,
 }
 
 pub(super) fn show(
@@ -69,6 +72,7 @@ pub(super) fn show(
         show_bytes: view.columns.bytes,
         addresses: view.columns.addresses,
         syntax: view.syntax,
+        arrows: view.arrows,
     };
     let paged = view.pager && !view.json && terminal::stdout_is_terminal();
     let mut output = pager::Output::open(paged);
