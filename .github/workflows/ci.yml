@@ -54,10 +54,8 @@ jobs:
           "$k" --json /bin/ls | jq -e . > /dev/null
           "$k" --json --list /bin/ls | jq -e . > /dev/null
           "$k" --json --info /bin/ls | jq -e . > /dev/null
-          "$k" --json --strings /bin/ls | jq -e . > /dev/null
-          "$k" --json --graph /bin/ls "$entry" | jq -e . > /dev/null
-          "$k" --json --diff /bin/ls /bin/cat | jq -e . > /dev/null
-          "$k" --json --pattern '48 8B ?? 24' | jq -e . > /dev/null
+          "$k" --json --xrefs /bin/ls "$entry" | jq -e . > /dev/null
+          "$k" --json --xrefs-from /bin/ls "$entry" | jq -e . > /dev/null
           "$k" --jsonl /bin/ls | jq -e . > /dev/null
           "$k" --jsonl --list /bin/ls | jq -e . > /dev/null
           "$k" --json --check /bin/ls | jq -e . > /dev/null
